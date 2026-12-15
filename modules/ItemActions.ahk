@@ -5,40 +5,33 @@ GetFileName(path) {
     return name != "" ? name : path
 }
 
-OpenFileViewItem(list, row) {
-    global ItemPaths, OPEN_MODE_SINGLE
-    if !ItemPaths.Has(row)
-        return
-    PreviewHide("open", true)
-    path := ItemPaths[row]
-    modifiers := ResolveFileViewDoubleClickModifierMask(list, row, path)
-    if IsTextWorkspace() && IsTextBlockPath(path) {
-        ; Double-click sends the clicked block. Holding Ctrl alone selects
-        ; the existing prepend path; other modifier combinations remain inert
-        ; so Shift/Alt/Win selection and shell gestures cannot send by accident.
-        if modifiers = 0x01 {
-            ; Native ListView updates its selection before NM_DBLCLK for a
-            ; modified click. The send owns only this row, so commit that state
-            ; before HidePanel preserves the hot view for the next summon.
+; 双击的业务动作保持原有边界；目标来自已完成且验证过的输入，
+; 而非 OnEvent 回调触发时的活动全局行号。
+DispatchFilePointerDoubleClick(list, row, gesture, action, launcher := 0) {
+    path := gesture.Path
+    FileOpenTraceMark("double-dispatch", "action=" action, gesture)
+    try PreviewHide("open", true)
+    catch as err {
+        FileOpenTraceMark("action-failed", "stage=preview-hide", gesture)
+        ShowPanelMsgBox("无法结束文件预览：`n" err.Message, "打开失败", "Iconx")
+        return false
+    }
+    if !SameFilePointerTarget(gesture, CaptureFilePointerTarget(list, row)) {
+        FileOpenTraceMark("reject", "reason=target-changed-after-preview", gesture)
+        return false
+    }
+    switch action {
+        case "text-prepend":
             CollapseListSelectionToRow(list, row, true)
-            QueuePointerPrependTextBlock(list, path)
-        } else if modifiers = 0
-            QuickSendTextBlocks([path])
-        return
+            return QueuePointerPrependTextBlock(list, path)
+        case "text-send":
+            return QuickSendTextBlocks([path])
+        case "folder":
+            return OpenFolderInFileManager(path)
+        case "default":
+            return SubmitDefaultFileOpen(path, gesture, "double-click", launcher)
     }
-    if modifiers != 0
-        return
-    ; 文件夹始终保持双击激活，不受单击模式影响。
-    if IsListItemFolder(list, row, path) {
-        OpenFolderInFileManager(path)
-        return
-    }
-    ; 单击模式的第一次合法释放已经打开；忽略随后产生的双击通知。
-    effectiveMode := GetEffectiveOpenMode(
-        GetListItemOpenContext(list, row))
-    if effectiveMode = OPEN_MODE_SINGLE
-        return
-    OpenItemWithDefaultApplication(path)
+    return false
 }
 
 QueuePointerPrependTextBlock(list, path) {
@@ -98,20 +91,6 @@ CommitPointerPrependTextBlock(serial) {
     return PrependTextBlocks([request.Path])
 }
 
-OpenRecentItem(list, row) {
-    global RecentItemPaths, OPEN_MODE_SINGLE
-    if !RecentItemPaths.Has(row)
-        return
-    PreviewHide("open", true)
-    if GetPointerModifierMask() != 0
-        return
-    effectiveMode := GetEffectiveOpenMode(
-        GetListItemOpenContext(list, row))
-    if effectiveMode = OPEN_MODE_SINGLE
-        return
-    OpenItemWithDefaultApplication(RecentItemPaths[row])
-}
-
 GetListItemOpenContext(list, row) {
     global FileView, RecentView, ItemOpenContexts
     if IsObject(FileView) && list.Hwnd = FileView.Hwnd
@@ -156,21 +135,52 @@ IsListItemFolder(list, row, path := "") {
 }
 
 OpenItemWithDefaultApplication(path, *) {
-    CloseExternalQuickPreview()
-    if DirExist(path) {
-        OpenFolderInFileManager(path)
-        return
+    return SubmitDefaultFileOpen(path)
+}
+
+; 外部动作替身仅作为明确传入的测试边界；正常运行继续使用 Run(path)。
+SubmitDefaultFileOpen(path, gesture := 0, origin := "other", launcher := 0) {
+    FileOpenTraceMark("open-action", "origin=" origin, gesture, path)
+    try CloseExternalQuickPreview()
+    catch as err {
+        FileOpenTraceMark("action-failed", "origin=" origin ";stage=external-preview-close",
+            gesture, path)
+        ShowPanelMsgBox("无法结束外部预览：`n" err.Message, "打开失败", "Iconx")
+        return false
     }
-    if !FileExist(path) {
+    if DirExist(path) {
+        FileOpenTraceMark("folder-action", "origin=" origin, gesture, path)
+        return OpenFolderInFileManager(path)
+    }
+    exists := FileExist(path)
+    FileOpenTraceMark("file-exists", "origin=" origin ";exists=" (exists ? 1 : 0),
+        gesture, path)
+    if !exists {
         ShowPanelMsgBox("文件不存在或当前无法访问：`n" path, "无法打开", "Icon!")
         return false
     }
-    try Run(path)
-    catch as err {
+    started := MainHotkeyClock()
+    FileOpenTraceMark("open-submit", "origin=" origin, gesture, path)
+    try {
+        if IsObject(launcher)
+            launcher.Call(path)
+        else
+            Run(path)
+    } catch as err {
+        FileOpenTraceMark("launch-result", "origin=" origin ";status=failed;call_ms="
+            . (MainHotkeyClock() - started), gesture, path)
         ShowPanelMsgBox("无法打开文件：`n" path "`n`n" err.Message, "打开失败", "Iconx")
         return false
     }
+    ; Run 返回仅证明提交被接受，不代表外部程序成功呈现内容。
+    FileOpenTraceMark("launch-result", "origin=" origin ";status=accepted;call_ms="
+        . (MainHotkeyClock() - started), gesture, path)
     return true
+}
+
+OpenContextMenuDefaultItems(paths, *) {
+    for path in paths
+        SubmitDefaultFileOpen(path, 0, "context-menu")
 }
 
 InstallPanelHotkeys() {
@@ -620,7 +630,9 @@ RecentItemSelect(list, row, selected) {
 }
 
 RecentContextMenu(list, row, isRightClick, x, y) {
-    global RecentItemPaths
+    global RecentView, RecentItemPaths
+    if !IsObject(RecentView) || list.Hwnd != RecentView.Hwnd
+        return
     CancelFilePointerGesture()
     PreviewSuppress("context-menu", false)
     if !row && !isRightClick {
@@ -637,6 +649,9 @@ RecentContextMenu(list, row, isRightClick, x, y) {
         list.Modify(row, "Select Focus Vis")
     }
     path := RecentItemPaths[row]
+    if IsObject(FileOpenTraceState())
+        FileOpenTraceMark("context-menu-target", "area=Recent",
+            CaptureFilePointerTarget(list, row), path)
     if !FileExist(path) {
         ShowPanelMsgBox("文件不存在或当前无法访问：`n" path, "右键菜单", "Icon!")
         PreviewRecoverAfterInteraction()

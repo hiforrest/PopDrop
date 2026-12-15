@@ -9,17 +9,28 @@ FileViewLeftButtonDown(wParam, lParam, msg, hwnd) {
     global TextSourceReorderSourceId
     global ManualSourceReorderActive, ManualSourceReorderPath
     global ManualSourceReorderSourceId
-    global FilePointerGesture, FilePointerGestureSerial
+    global FilePointerGesture, FilePointerGestureSerial, FilePointerPreviousClick
     global FolderGroupHeaderGesture
     global OPEN_MODE_SINGLE
 
     isMainView := IsObject(FileView) && hwnd = FileView.Hwnd
-    if isMainView
+    if isMainView {
+        list := FileView
         pathMap := ItemPaths
-    else if IsObject(RecentView) && hwnd = RecentView.Hwnd
+    } else if IsObject(RecentView) && hwnd = RecentView.Hwnd {
+        list := RecentView
         pathMap := RecentItemPaths
-    else
+    } else
         return
+    ; 先取 Windows 消息时间，后续命中测试/预览不改变本次输入身份。
+    inputTick := MainHotkeyEventTick()
+    if IsObject(FileOpenTraceState())
+        FileOpenTraceMark("pointer-input", "message=" msg,
+            {Hwnd: hwnd, InputTick: inputTick})
+    previousClick := FilePointerPreviousClick
+    FilePointerPreviousClick := 0
+    if IsObject(FilePointerGesture) && FilePointerGesture.Active
+        previousClick := 0
     CancelInternalReorder()
     x := SignedMouseCoordinate(lParam & 0xFFFF)
     y := SignedMouseCoordinate((lParam >> 16) & 0xFFFF)
@@ -53,7 +64,13 @@ FileViewLeftButtonDown(wParam, lParam, msg, hwnd) {
     ; key release before the later ListView notification cannot turn a prepend
     ; gesture into an ordinary quick send.
     modifiers := GetPointerModifierMaskForMouseMessage(wParam)
-    path := row && pathMap.Has(row) ? pathMap[row] : ""
+    target := CaptureFilePointerTarget(list, row)
+    if !IsObject(target) || target.Hwnd != hwnd
+        || ObjPtr(target.PathMap) != ObjPtr(pathMap) {
+        FileOpenTraceMark("reject", "reason=press-view-changed", {Hwnd: hwnd, Row: row})
+        return
+    }
+    path := target.Path
     selectedSnapshot := []
     mainDragSnapshot := 0
     if isMainView {
@@ -69,25 +86,9 @@ FileViewLeftButtonDown(wParam, lParam, msg, hwnd) {
         selectedSnapshot.Push(path)
 
     serial := ++FilePointerGestureSerial
-    FilePointerGesture := {
-        Serial: serial,
-        Active: true,
-        Hwnd: hwnd,
-        Row: row,
-        Path: path,
-        Key: path != "" ? GetDisplayedItemActivationKey(hwnd, row, path) : "",
-        X: x,
-        Y: y,
-        DownTick: A_TickCount,
-        DoubleClick: msg = 0x0203,
-        Selection: selectedSnapshot,
-        Modifiers: modifiers,
-        OpenRegion: row && path != "",
-        ChildControl: false,
-        Dragging: false,
-        Marquee: !row,
-        Cancelled: false
-    }
+    FilePointerGesture := NewFilePointerGesture(target, serial, x, y,
+        msg = 0x0203, modifiers, selectedSnapshot, inputTick, previousClick)
+    FileOpenTraceMark("pointer-down", "message=" msg, FilePointerGesture)
     if !row
         PreviewSuppress("marquee", false)
 
@@ -410,9 +411,74 @@ CompleteFolderGroupHeaderClick(hwnd, lParam) {
     return true
 }
 
+; 事件到达时冻结业务身份，禁止延迟回调用当前列表的行号重新解释旧事件。
+CaptureFilePointerTarget(list, row) {
+    global FileView, RecentView, ItemPaths, RecentItemPaths, ActiveWorkspaceId
+    global PanelRenderInProgress
+    if PanelRenderInProgress || !IsObject(list)
+        return 0
+    if IsObject(FileView) && list.Hwnd = FileView.Hwnd
+        pathMap := ItemPaths
+    else if IsObject(RecentView) && list.Hwnd = RecentView.Hwnd
+        pathMap := RecentItemPaths
+    else
+        return 0
+    path := row && pathMap.Has(row) ? pathMap[row] : ""
+    return {Hwnd: list.Hwnd, Row: row, Path: path, PathMap: pathMap,
+        WorkspaceId: ActiveWorkspaceId, TextWorkspace: IsTextWorkspace(),
+        Key: path != "" ? GetDisplayedItemActivationKey(list.Hwnd, row, path) : ""}
+}
+
+NewFilePointerGesture(target, serial, x, y, doubleClick, modifiers, selection,
+    inputTick, previousClick) {
+    target.Serial := serial
+    target.Active := true
+    target.X := x
+    target.Y := y
+    target.DownTick := A_TickCount
+    target.InputTick := inputTick
+    target.DoubleClick := doubleClick
+    target.PreviousClick := doubleClick ? previousClick : 0
+    target.Selection := selection
+    target.Modifiers := modifiers
+    target.OpenRegion := target.Row && target.Path != ""
+    target.ChildControl := false
+    target.Dragging := false
+    target.Marquee := !target.Row
+    target.Cancelled := false
+    return target
+}
+
+SameFilePointerTarget(left, right) {
+    return IsObject(left) && IsObject(right)
+        && left.Hwnd = right.Hwnd && left.Row = right.Row
+        && left.WorkspaceId = right.WorkspaceId
+        && ObjPtr(left.PathMap) = ObjPtr(right.PathMap)
+        && left.Key != "" && left.Key = right.Key
+        && PathsEqual(left.Path, right.Path)
+}
+
+IsMatchingFileDoubleClick(gesture) {
+    previous := gesture.PreviousClick
+    if !SameFilePointerTarget(previous, gesture)
+        return false
+    elapsed := gesture.InputTick - previous.InputTick
+    return elapsed >= 0
+        && elapsed <= DllCall("user32\GetDoubleClickTime", "uint")
+}
+
 ProcessFilePointerUp(hwnd, lParam) {
     global FilePointerGesture, FileView, RecentView
-    if !IsObject(FilePointerGesture) || !FilePointerGesture.Active
+    upTick := MainHotkeyEventTick()
+    if IsTrackedFileViewHwnd(hwnd) && IsObject(FileOpenTraceState())
+        FileOpenTraceMark("pointer-up-input", "", {Hwnd: hwnd, InputTick: upTick})
+    if !IsObject(FilePointerGesture) || !FilePointerGesture.Active {
+        if IsTrackedFileViewHwnd(hwnd)
+            FileOpenTraceMark("pointer-up-unmatched", "", {Hwnd: hwnd})
+        return
+    }
+    gesture := FilePointerGesture
+    if hwnd != gesture.Hwnd || upTick < gesture.InputTick
         return
     if IsObject(FileView) && hwnd = FileView.Hwnd
         list := FileView
@@ -423,58 +489,150 @@ ProcessFilePointerUp(hwnd, lParam) {
 
     x := SignedMouseCoordinate(lParam & 0xFFFF)
     y := SignedMouseCoordinate((lParam >> 16) & 0xFFFF)
+    MarkFilePointerReleaseMovement(gesture, x, y)
     row := HitTestListRow(hwnd, x, y)
-    ProcessFilePointerRelease(list, row)
+    ProcessFilePointerRelease(list, row, , 0, gesture.Serial)
+}
+
+MarkFilePointerReleaseMovement(gesture, x, y) {
+    ; 即使繁忙时缺少 WM_MOUSEMOVE，也不得把跨越拖拽阈值的释放作为打开。
+    thresholdX := DllCall("user32\GetSystemMetrics", "int", 68, "int")
+    thresholdY := DllCall("user32\GetSystemMetrics", "int", 69, "int")
+    if Abs(x - gesture.X) >= thresholdX || Abs(y - gesture.Y) >= thresholdY
+        gesture.Dragging := true
 }
 
 FileViewClick(list, row, *) {
-    ; NM_CLICK 是原生 ListView 在左键释放阶段发出的通知。部分版本会在
-    ; WM_LBUTTONUP 回调前先释放捕获，因此这里作为同一状态机的可靠入口。
-    ProcessFilePointerRelease(list, row)
+    FileOpenTraceNotification("click-event", list.Hwnd, row)
+    TryFilePointerNotificationRelease(list, row)
 }
 
-ProcessFilePointerRelease(list, row) {
-    global FilePointerGesture, FileView, RecentView
-    global ItemPaths, RecentItemPaths, OPEN_MODE_SINGLE
+FileViewDoubleClickObserved(list, row, *) {
+    ; OnEvent 可能延迟、重复或失去所属热视图。它不是第二条启动路径；
+    ; 只允许在当前已捕获的双击确实完成释放时作为同一手势的补充入口。
+    global FilePointerGesture
+    FileOpenTraceNotification("double-click-event", list.Hwnd, row)
+    if IsObject(FilePointerGesture) && FilePointerGesture.DoubleClick
+        TryFilePointerNotificationRelease(list, row)
+}
 
+TryFilePointerNotificationRelease(list, row) {
+    global FilePointerGesture
     if !IsObject(FilePointerGesture) || !FilePointerGesture.Active
+        || FilePointerGesture.Hwnd != list.Hwnd || FilePointerGesture.Row != row
+        || !row || GetKeyState("LButton", "P")
         return
     gesture := FilePointerGesture
-    ; 先清理，避免打开程序、错误对话框或焦点变化重入本次手势。
-    FilePointerGesture := 0
+    ; NM_CLICK 可补足原生控件吞掉的 WM_LBUTTONUP，但不能凭旧通知的
+    ; 行号结束另一手势。至少要核对当前指针、行映射与冻结的目标。
+    point := Buffer(8, 0)
+    if !DllCall("user32\GetCursorPos", "ptr", point.Ptr)
+        return
+    sx := NumGet(point, 0, "int"), sy := NumGet(point, 4, "int")
+    if !ScreenPointInWindow(list.Hwnd, sx, sy)
+        return
+    client := ScreenToClientPoint(list.Hwnd, sx, sy)
+    if HitTestListRow(list.Hwnd, client.X, client.Y) != row
+        return
+    if !SameFilePointerTarget(gesture, CaptureFilePointerTarget(list, row))
+        return
+    MarkFilePointerReleaseMovement(gesture, client.X, client.Y)
+    ProcessFilePointerRelease(list, row, , 0, gesture.Serial)
+}
 
+ProcessFilePointerRelease(list, row, releaseModifiers := unset, launcher := 0,
+    expectedSerial := 0) {
+    global FilePointerGesture, FilePointerPreviousClick, FilePointerGestureSerial
+    global FileView, OPEN_MODE_SINGLE
+    previousCritical := A_IsCritical
+    Critical("On")
+    try {
+        if !IsObject(FilePointerGesture) || !FilePointerGesture.Active
+            || FilePointerGesture.Hwnd != list.Hwnd
+            || (expectedSerial && FilePointerGesture.Serial != expectedSerial)
+            return false
+        gesture := FilePointerGesture
+        ; 消费后才执行动作。焦点变化、对话框及重复通知均不能重入。
+        FilePointerGesture := 0
+        FilePointerPreviousClick := 0
+    } finally Critical(previousCritical)
+    if !IsSet(releaseModifiers)
+        releaseModifiers := GetPointerModifierMask()
+    FileOpenTraceMark("pointer-release",
+        "release_row=" row ";release_modifiers=" releaseModifiers, gesture)
     if gesture.Cancelled || gesture.Dragging || gesture.Marquee
-        || gesture.ChildControl || !gesture.OpenRegion
-        || list.Hwnd != gesture.Hwnd || gesture.Modifiers != 0
-        || GetPointerModifierMask() != 0
-        return
+        || gesture.ChildControl || !gesture.OpenRegion {
+        FileOpenTraceMark("reject", "reason=gesture", gesture)
+        return false
+    }
+    if !SameFilePointerTarget(gesture, CaptureFilePointerTarget(list, row)) {
+        FileOpenTraceMark("reject", "reason=target-changed", gesture)
+        return false
+    }
 
-    if IsObject(FileView) && list.Hwnd = FileView.Hwnd
-        pathMap := ItemPaths
-    else if IsObject(RecentView) && list.Hwnd = RecentView.Hwnd
-        pathMap := RecentItemPaths
-    else
-        return
-    if !row || !pathMap.Has(row)
-        return
+    ; 模式解析仍使用现有来源/全局规则，Recent 不继承其他来源。
+    path := gesture.Path
+    isMain := IsObject(FileView) && list.Hwnd = FileView.Hwnd
+    isText := isMain && IsTextWorkspace() && IsTextBlockPath(path)
+    isFolder := IsListItemFolder(list, row, path)
+    mode := GetEffectiveOpenMode(GetListItemOpenContext(list, row))
+    FileOpenTraceMark("resolved", "mode=" mode ";folder=" isFolder
+        . ";text=" isText ";area=" GetListItemOpenContext(list, row).Area, gesture)
 
-    path := pathMap[row]
-    releaseKey := GetDisplayedItemActivationKey(list.Hwnd, row, path)
-    if releaseKey = "" || releaseKey != gesture.Key
-        || !PathsEqual(path, gesture.Path)
-        return
+    if FilePointerGestureSerial != gesture.Serial
+        || !SameFilePointerTarget(gesture, CaptureFilePointerTarget(list, row)) {
+        FileOpenTraceMark("reject", "reason=activation-superseded", gesture)
+        return false
+    }
+    plain := gesture.Modifiers = 0 && releaseModifiers = 0
+    textPrepend := isText && gesture.Modifiers = 1 && (releaseModifiers & 0x0E) = 0
+    if !plain && !textPrepend {
+        FileOpenTraceMark("reject", "reason=modifiers", gesture)
+        return false
+    }
 
-    if IsListItemFolder(list, row, path)
-        return
-    if GetEffectiveOpenMode(GetListItemOpenContext(list, row))
-        != OPEN_MODE_SINGLE
-        return
+    if !gesture.DoubleClick {
+        ; 只记录已完成且目标仍有效的第一击。不能与拖拽、旧行或长时间
+        ; 以前的输入组合；单击模式仍使用原来的无修饰键释放语义。
+        FilePointerPreviousClick := gesture
+        if !plain || isFolder || mode != OPEN_MODE_SINGLE {
+            FileOpenTraceMark("waiting-double", "", gesture)
+            return false
+        }
+        CollapseListSelectionToRow(list, row)
+        ; 保留原来的有界时间窗去重，并限定在本工作区/视图映射内。
+        activationKey := gesture.WorkspaceId "|" gesture.Hwnd
+            . "|" ObjPtr(gesture.PathMap) "|" gesture.Key
+        if ShouldSuppressRepeatedPointerActivation(activationKey) {
+            FileOpenTraceMark("reject", "reason=single-repeat", gesture)
+            return false
+        }
+        return SubmitDefaultFileOpen(path, gesture, "single-click", launcher)
+    }
 
-    ; 无修饰键释放把此前的多选收敛到当前文件，只激活这一项。
-    CollapseListSelectionToRow(list, row)
-    if ShouldSuppressRepeatedPointerActivation(releaseKey)
-        return
-    OpenItemWithDefaultApplication(path)
+    if !IsMatchingFileDoubleClick(gesture) {
+        FileOpenTraceMark("reject", "reason=unmatched-first-click", gesture)
+        return false
+    }
+    if !isText && gesture.PreviousClick.Modifiers != 0 {
+        FileOpenTraceMark("reject", "reason=first-click-modifiers", gesture)
+        return false
+    }
+    ; Text 的双击分支与普通文件启动隔离，Ctrl 单独保留前置发送。
+    if isText
+        return DispatchFilePointerDoubleClick(list, row, gesture,
+            textPrepend ? "text-prepend" : "text-send", launcher)
+    if isMain && isFolder
+        return DispatchFilePointerDoubleClick(list, row, gesture, "folder", launcher)
+    if mode = OPEN_MODE_SINGLE {
+        FileOpenTraceMark("reject", "reason=single-click-mode", gesture)
+        return false
+    }
+    if gesture.Selection.Length > 1 {
+        FileOpenTraceMark("reject", "reason=multiple-selection", gesture)
+        return false
+    }
+    return DispatchFilePointerDoubleClick(list, row, gesture, "default", launcher)
 }
 
 RestorePointerSelection(serial) {
@@ -528,20 +686,6 @@ GetPointerModifierMaskForMouseMessage(wParam) {
     return mask
 }
 
-ResolveFileViewDoubleClickModifierMask(list, row, path) {
-    global FilePointerGesture
-    if IsObject(FilePointerGesture)
-        && FilePointerGesture.Active
-        && FilePointerGesture.DoubleClick
-        && FilePointerGesture.Hwnd = list.Hwnd
-        && FilePointerGesture.Row = row
-        && PathsEqual(FilePointerGesture.Path, path)
-        return FilePointerGesture.Modifiers
-    ; Defensive fallback for a control that emits NM_DBLCLK without exposing
-    ; WM_LBUTTONDBLCLK to the message hook. This preserves prior behavior.
-    return GetPointerModifierMask()
-}
-
 GetDisplayedItemActivationKey(hwnd, row, path) {
     global FileView, RecentView, ItemOpenContexts
     normalizedKey := PathKey(path)
@@ -584,10 +728,15 @@ ElapsedTickMilliseconds(earlier, later) {
 }
 
 CancelFilePointerGesture(*) {
-    global FilePointerGesture, DragPaths, DragItemContexts, DragStarted
-    if IsObject(FilePointerGesture)
+    global FilePointerGesture, FilePointerPreviousClick, FilePointerGestureSerial
+    global DragPaths, DragItemContexts, DragStarted
+    FilePointerGestureSerial += 1
+    if IsObject(FilePointerGesture) {
         FilePointerGesture.Cancelled := true
+        FileOpenTraceMark("cancel", "reason=interaction-cancelled", FilePointerGesture)
+    }
     FilePointerGesture := 0
+    FilePointerPreviousClick := 0
     CancelInternalReorder()
     DragPaths := []
     DragItemContexts := []
@@ -609,7 +758,10 @@ CancelFolderGroupHeaderGesture(*) {
 }
 
 CancelFilePointerGestureForHwnd(hwnd) {
-    global FilePointerGesture, FolderGroupHeaderGesture, DragSourceHwnd
+    global FilePointerGesture, FilePointerPreviousClick
+    global FolderGroupHeaderGesture, DragSourceHwnd
+    if IsObject(FilePointerPreviousClick) && FilePointerPreviousClick.Hwnd = hwnd
+        FilePointerPreviousClick := 0
     if InternalReorderActive() && DragSourceHwnd = hwnd {
         CancelFilePointerGesture()
         return

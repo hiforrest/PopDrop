@@ -3,14 +3,19 @@
 FileViewNotify(wParam, lParam, msg, hwnd) {
     global FileView
     ; NMHDR structure: hwndFrom, idFrom, code
-    if !IsSet(FileView) || !IsObject(FileView)
+    if !lParam
         return
     hwndFrom := NumGet(lParam + 0, "ptr")
-    if hwndFrom != FileView.Hwnd
-        return
-
-    ; NMHDR structure: hwndFrom, idFrom, code
     code := NumGet(lParam + 0, A_PtrSize * 2, "int")
+    ; 原生通知与 AHK OnEvent 分开记录，方便区分通知与回调丢失。
+    if (code = -3 || code = -2) && IsTrackedFileViewHwnd(hwndFrom)
+        && IsObject(FileOpenTraceState()) {
+        row := NumGet(lParam + (A_PtrSize = 8 ? 24 : 12), "int") + 1
+        FileOpenTraceNotification(code = -3 ? "native-double-click" : "native-click",
+            hwndFrom, row)
+    }
+    if !IsSet(FileView) || !IsObject(FileView) || hwndFrom != FileView.Hwnd
+        return
     if code = -184 ; LVN_LINKCLICK
         return HandleFileViewGroupTaskLink(lParam)
     if code = -12 {
@@ -484,7 +489,9 @@ CleanupTextSourcePinIcons() {
 }
 
 FileViewContextMenu(list, row, isRightClick, x, y) {
-    global ItemPaths
+    global FileView, ItemPaths
+    if !IsObject(FileView) || list.Hwnd != FileView.Hwnd
+        return
     CancelFilePointerGesture()
     PreviewSuppress("context-menu", false)
     ; Resolve group headers before trusting the event's row. In icon view a
@@ -533,6 +540,9 @@ FileViewContextMenu(list, row, isRightClick, x, y) {
     }
     UpdateSelectionStatus()
     path := ItemPaths[row]
+    if IsObject(FileOpenTraceState())
+        FileOpenTraceMark("context-menu-target", "area=Main",
+            CaptureFilePointerTarget(list, row), path)
     if !FileExist(path) {
         ShowPanelMsgBox("项目不存在或当前无法访问：`n" path, "右键菜单", "Icon!")
         PreviewRecoverAfterInteraction()
@@ -1835,7 +1845,7 @@ ShowPopDropContextMenu(paths, clickedPath, ownerHwnd, x, y) {
 
     contextMenu := Menu()
     openText := "打开`tEnter"
-    contextMenu.Add(openText, OpenSelectedItems.Bind(paths.Clone()))
+    contextMenu.Add(openText, OpenContextMenuDefaultItems.Bind(paths.Clone()))
     usedMenuLabels := Map()
     usedMenuLabels[StrLower("打开")] := true
     usedMenuLabels[StrLower("选择其他程序…")] := true
