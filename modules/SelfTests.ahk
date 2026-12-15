@@ -2,7 +2,7 @@
 ; --self-test-main-hotkey runs the config/persistence, workspace and main-hotkey suites;
 ; it is not a pass for the full regression suite.
 
-RunSelfTests(mainHotkeyOnly := false) {
+RunSelfTests(mainHotkeyOnly := false, fileOpenOnly := false) {
     global NO_EXTENSION_TOKEN
     global MODE_FILES, MODE_LAUNCHER, SCOPE_FILES_ONLY, SORT_NAME_ASC
     global OPEN_MODE_DOUBLE, OPEN_MODE_SINGLE, SOURCE_OPEN_MODE_INHERIT
@@ -11,8 +11,14 @@ RunSelfTests(mainHotkeyOnly := false) {
     global DROP_ADAPTER_URL, DROP_ADAPTER_TEXT, DROP_ADAPTER_UNSUPPORTED
     global WORKSPACE_TYPE_FILES, WORKSPACE_TYPE_TEXT
     global APP_VERSION
-    testLabel := mainHotkeyOnly ? "self-test-main-hotkey" : "self-test"
+    testLabel := fileOpenOnly ? "self-test-file-open"
+        : mainHotkeyOnly ? "self-test-main-hotkey" : "self-test"
     try {
+        if fileOpenOnly {
+            RunFileOpenSelfTests()
+            FileAppend("文件打开行为自测：PASS（通过）`n", "*", "UTF-8")
+            return
+        }
         if mainHotkeyOnly {
             RunConfigDocumentSelfTests()
             RunWorkspacePersistenceSelfTests()
@@ -37,6 +43,7 @@ RunSelfTests(mainHotkeyOnly := false) {
         RunMainHotkeySelfTests()
         RunCacheMaintenanceSelfTests()
         RunOpenAppActionSelfTests()
+        RunFileOpenSelfTests()
         RunForegroundFileSelfTests()
         AssertSelfTest(ShouldCaptureTextBlockPaste(
             true, true, "Cards", true),
@@ -2948,4 +2955,174 @@ RunForegroundFileSelfTests() {
 AssertSelfTest(condition, name) {
     if !condition
         throw Error("测试失败：" name)
+}
+
+; T05：行为接缝是指针释放后的默认打开请求，而非私有分支调用次数。
+; 真实 Windows 消息的到达顺序及 Shell 关联启动仍须单独验收。
+RunFileOpenSelfTests() {
+    global FileView, RecentView, ItemPaths, RecentItemPaths, ItemOpenContexts
+    global ItemKinds, ActiveWorkspaceId, GlobalOpenFileMode, LastValidFolderSettings
+    global FilePointerGesture, FilePointerPreviousClick, FilePointerGestureSerial
+    global Workspaces, PanelRenderInProgress
+    global LastPointerActivationKey, LastPointerActivationTick
+    old := {FileView: FileView, RecentView: RecentView, ItemPaths: ItemPaths,
+        RecentItemPaths: RecentItemPaths, Contexts: ItemOpenContexts,
+        Kinds: ItemKinds, Workspace: ActiveWorkspaceId, Mode: GlobalOpenFileMode,
+        Sources: LastValidFolderSettings, Gesture: FilePointerGesture,
+        Previous: FilePointerPreviousClick, Serial: FilePointerGestureSerial,
+        Workspaces: Workspaces, Rendering: PanelRenderInProgress,
+        ActivationKey: LastPointerActivationKey, ActivationTick: LastPointerActivationTick}
+    guiObj := Gui("+ToolWindow", "PopDrop 文件打开自测")
+    fixture := A_Temp "\PopDrop-T05-" DllCall("kernel32\GetCurrentProcessId", "uint")
+        . "-" A_TickCount
+    first := fixture "\普通 文件.md"
+    second := fixture "\另一文件.txt"
+    requests := []
+    launch := (path) => requests.Push(path)
+    previousCritical := A_IsCritical
+    Critical("On")
+    try {
+        DirCreate(fixture)
+        FileAppend("fixture", first, "UTF-8")
+        FileAppend("fixture", second, "UTF-8")
+        FileView := guiObj.AddListView("w300 h120 Report", ["文件"])
+        RecentView := guiObj.AddListView("w300 h120 Report -Multi", ["文件"])
+        FileView.Add("", "普通 文件.md")
+        FileView.Add("", "另一文件.txt")
+        RecentView.Add("", "另一文件.txt")
+        ItemPaths := Map(1, first, 2, second)
+        RecentItemPaths := Map(1, second)
+        ItemOpenContexts := Map(1, {Area: "Pinned"},
+            2, {Area: "Source", SourceId: "t05-source"})
+        ItemKinds := Map(1, "File", 2, "File")
+        ActiveWorkspaceId := "t05-files"
+        Workspaces := [{Id: ActiveWorkspaceId, Type: "Files"}]
+        PanelRenderInProgress := false
+        GlobalOpenFileMode := "DoubleClick"
+        LastValidFolderSettings := [{SourceId: "t05-source", OpenFileMode: "SingleClick"}]
+        FilePointerGesture := 0
+        FilePointerPreviousClick := 0
+        LastPointerActivationKey := ""
+        LastPointerActivationTick := 0
+
+        ; 一次完整双击、重复释放、以及新的一次双击的正确路径及请求数。
+        FileOpenSelfTestPress(FileView, 1, false, 0, launch)
+        AssertSelfTest(requests.Length = 0, "双击模式的首次释放不打开文件")
+        FileOpenSelfTestPress(FileView, 1, true, 0, launch)
+        AssertSelfTest(requests.Length = 1 && requests[1] = first,
+            "合法双击恰好打开被点击的文件")
+        ProcessFilePointerRelease(FileView, 1, 0, launch)
+        AssertSelfTest(requests.Length = 1, "同一释放的重复通知不能再次提交")
+        FileOpenSelfTestPress(FileView, 1, false, 0, launch)
+        FileOpenSelfTestPress(FileView, 1, true, 0, launch)
+        AssertSelfTest(requests.Length = 2 && requests[2] = first,
+            "下一次独立双击仍然可以打开同一文件")
+
+        ; 来源覆盖全局，固定项和 Recent 使用全局。
+        FileOpenSelfTestPress(FileView, 2, false, 0, launch)
+        AssertSelfTest(requests.Length = 3 && requests[3] = second,
+            "来源 SingleClick 覆盖全局 DoubleClick")
+        FileOpenSelfTestPress(FileView, 2, true, 0, launch)
+        AssertSelfTest(requests.Length = 3, "来源单击后的双击不重复打开")
+        FileOpenSelfTestPress(RecentView, 1, false, 0, launch)
+        FileOpenSelfTestPress(RecentView, 1, true, 0, launch)
+        AssertSelfTest(requests.Length = 4 && requests[4] = second,
+            "最近文件采用全局双击模式")
+        GlobalOpenFileMode := "SingleClick"
+        LastValidFolderSettings[1].OpenFileMode := "DoubleClick"
+        FileOpenSelfTestPress(FileView, 1, false, 0, launch)
+        FileOpenSelfTestPress(FileView, 1, true, 0, launch)
+        AssertSelfTest(requests.Length = 5 && requests[5] = first,
+            "固定项采用全局单击模式且无重复")
+        FileOpenSelfTestPress(FileView, 2, false, 0, launch)
+        AssertSelfTest(requests.Length = 5, "来源 DoubleClick 覆盖全局 SingleClick")
+        FileOpenSelfTestPress(FileView, 2, true, 0, launch)
+        AssertSelfTest(requests.Length = 6 && requests[6] = second,
+            "来源双击请求路径正确")
+        FileOpenSelfTestPress(RecentView, 1, false, 0, launch)
+        FileOpenSelfTestPress(RecentView, 1, true, 0, launch)
+        AssertSelfTest(requests.Length = 7 && requests[7] = second,
+            "最近文件采用全局单击模式且无重复")
+
+        ; 过期身份、不合法修饰键、拖拽及取消都不得提交。
+        GlobalOpenFileMode := "DoubleClick"
+        FileOpenSelfTestPress(FileView, 1, false, 0, launch)
+        oldMap := ItemPaths
+        ItemPaths := Map(1, second, 2, first)
+        FileOpenSelfTestPress(FileView, 1, true, 0, launch)
+        AssertSelfTest(requests.Length = 7, "重建后同一行号不能打开其他文件")
+        ItemPaths := oldMap
+        FileOpenSelfTestPress(FileView, 1, false, 0, launch)
+        FileOpenSelfTestPress(FileView, 2, true, 0, launch)
+        AssertSelfTest(requests.Length = 7, "相邻不同行不能组合为文件双击")
+        FileOpenSelfTestPress(FileView, 1, false, 0, launch)
+        FileOpenSelfTestPress(FileView, 1, true, 1, launch)
+        AssertSelfTest(requests.Length = 7, "Ctrl 文件双击不提交")
+        for mask in [2, 4, 8, 3] {
+            FileOpenSelfTestPress(FileView, 1, false, mask, launch)
+            FileOpenSelfTestPress(FileView, 1, true, mask, launch)
+        }
+        AssertSelfTest(requests.Length = 7, "Shift/Alt/Win 或组合修饰键不提交")
+        FileOpenSelfTestPress(FileView, 1, false, 0, launch)
+        FileOpenSelfTestPress(FileView, 1, true, 0, launch, true)
+        AssertSelfTest(requests.Length = 7, "跨越拖拽阈值的第二次按压不提交")
+        FileOpenSelfTestPress(FileView, 1, false, 0, launch)
+        CancelFilePointerGesture()
+        FileOpenSelfTestPress(FileView, 1, true, 0, launch)
+        AssertSelfTest(requests.Length = 7, "被取消的首次点击不能组成双击")
+        FileOpenSelfTestPress(FileView, 1, false, 0, launch)
+        FileOpenSelfTestPress(FileView, 1, true, 0, launch)
+        AssertSelfTest(requests.Length = 8 && requests[8] = first,
+            "取消或拖拽后新的合法双击正常")
+
+        FileOpenSelfTestPress(RecentView, 1, false, 0, launch)
+        ActiveWorkspaceId := "t05-other"
+        FileOpenSelfTestPress(RecentView, 1, true, 0, launch)
+        AssertSelfTest(requests.Length = 8, "共享 Recent HWND 的旧工作区输入不得激活")
+        ActiveWorkspaceId := "t05-files"
+        FileOpenSelfTestPress(FileView, 1, false, 0, launch)
+        target := CaptureFilePointerTarget(FileView, 1)
+        FilePointerGesture := NewFilePointerGesture(target, ++FilePointerGestureSerial,
+            0, 0, true, 0, [], MainHotkeyClock(), FilePointerPreviousClick)
+        ItemPaths := Map(1, second, 2, first)
+        ProcessFilePointerRelease(FileView, 1, 0, launch)
+        AssertSelfTest(requests.Length = 8, "第二击按下后的重建不得打开替换行")
+        ItemPaths := oldMap
+        FileOpenSelfTestPress(FileView, 1, false, 0, launch)
+        FileOpenSelfTestPress(FileView, 1, true, 0, launch)
+        AssertSelfTest(requests.Length = 9 && requests[9] = first,
+            "映射变化后可重新合法打开")
+    } finally {
+        SetTimer(UpdateSelectionStatus, 0)
+        FileView := old.FileView
+        RecentView := old.RecentView
+        ItemPaths := old.ItemPaths
+        RecentItemPaths := old.RecentItemPaths
+        ItemOpenContexts := old.Contexts
+        ItemKinds := old.Kinds
+        ActiveWorkspaceId := old.Workspace
+        Workspaces := old.Workspaces
+        GlobalOpenFileMode := old.Mode
+        LastValidFolderSettings := old.Sources
+        FilePointerGesture := old.Gesture
+        FilePointerPreviousClick := old.Previous
+        FilePointerGestureSerial := old.Serial
+        PanelRenderInProgress := old.Rendering
+        LastPointerActivationKey := old.ActivationKey
+        LastPointerActivationTick := old.ActivationTick
+        try guiObj.Destroy()
+        try DirDelete(fixture, true)
+        Critical(previousCritical)
+    }
+}
+
+FileOpenSelfTestPress(list, row, doubleClick, modifiers, launch, dragging := false) {
+    global FilePointerGesture, FilePointerPreviousClick, FilePointerGestureSerial
+    target := CaptureFilePointerTarget(list, row)
+    AssertSelfTest(IsObject(target), "自测前置条件：目标行存在")
+    FilePointerGesture := NewFilePointerGesture(target, ++FilePointerGestureSerial,
+        0, 0, doubleClick, modifiers, [], MainHotkeyClock(), FilePointerPreviousClick)
+    FilePointerPreviousClick := 0
+    FilePointerGesture.Dragging := dragging
+    ProcessFilePointerRelease(list, row, modifiers, launch)
 }

@@ -21,6 +21,7 @@ Cleanup(*) {
     }
     CrossGroupDropCleanupIntentHooks()
     MainHotkeyTraceFlush()
+    FileOpenTraceFlush()
     StopAutoHideWatchdog()
     CancelAutoHideCheck()
     SetTimer(WorkspaceHotkeyReleasePoll, 0)

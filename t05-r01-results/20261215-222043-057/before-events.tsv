@@ -1,0 +1,121 @@
+﻿tick_ms	event	input_tick	path	result	call_ms
+20193375	down	20193375			0
+20193484	double	20193484			0
+20193484	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20193625	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	141
+20194781	down	20194750			0
+20194875	double	20194875			0
+20194875	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20194937	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	62
+20196171	down	20196140			0
+20196250	double	20196250			0
+20196250	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20196328	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78
+20197531	down	20197500			0
+20197640	double	20197625			0
+20197640	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20197734	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	94
+20198937	down	20198906			0
+20199015	double	20199015			0
+20199015	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20199078	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	63
+20200281	down	20200265			0
+20200390	double	20200390			0
+20200390	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20200453	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	63
+20201656	down	20201625			0
+20201734	double	20201734			0
+20201734	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20201812	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78
+20203031	down	20203000			0
+20203125	double	20203125			0
+20203140	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20203218	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78
+20204421	down	20204390			0
+20204515	double	20204515			0
+20204515	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20204593	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78
+20205796	down	20205765			0
+20205890	double	20205890			0
+20205890	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20205968	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78
+20207171	down	20207140			0
+20207265	double	20207250			0
+20207265	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20207343	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78
+20208531	down	20208515			0
+20208625	double	20208625			0
+20208625	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20208703	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78
+20209906	down	20209890			0
+20210000	double	20210000			0
+20210000	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20210062	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	62
+20211281	down	20211250			0
+20211375	double	20211375			0
+20211375	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20211453	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78
+20212671	down	20212640			0
+20212781	double	20212765			0
+20212781	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20212859	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78
+20214062	down	20214031			0
+20214156	double	20214156			0
+20214156	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20214250	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	94
+20215453	down	20215421			0
+20215531	double	20215531			0
+20215546	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20215609	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	63
+20216796	down	20216781			0
+20216921	double	20216906			0
+20216921	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20216984	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	63
+20218203	down	20218171			0
+20218296	double	20218281			0
+20218296	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20218359	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	63
+20219578	down	20219546			0
+20219671	double	20219656			0
+20219671	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20219750	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	79
+20220937	down	20220906			0
+20221031	double	20221031			0
+20221031	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20221109	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78
+20222343	down	20222296			0
+20222437	double	20222421			0
+20222437	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20222515	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78
+20223718	down	20223687			0
+20223796	double	20223796			0
+20223796	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20223875	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	79
+20225078	down	20225046			0
+20225187	double	20225171			0
+20225187	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20225265	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78
+20226484	down	20226453			0
+20226578	double	20226578			0
+20226578	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20226656	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78
+20227875	down	20227843			0
+20227968	double	20227968			0
+20227968	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20228031	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	63
+20229250	down	20229218			0
+20229343	double	20229343			0
+20229343	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20229421	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78
+20230625	down	20230609			0
+20230718	double	20230718			0
+20230718	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20230781	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	63
+20232015	down	20231984			0
+20232156	double	20232140			0
+20232156	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20232218	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	62
+20233437	down	20233406			0
+20233531	double	20233531			0
+20233531	submit	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt		0
+20233609	result	0	C:\Users\Forrest\AppData\Local\Temp\PopDrop-T05-R01-20261215-222043-057\source-a\T05 fixture.txt	accepted	78

@@ -148,7 +148,7 @@ BuildPanel() {
     RecentView := Panel.AddListView(ScalePanelGuiOptions(
         "x740 y68 w220 h466 Report -Hdr -Multi"), ["文件"])
     RecentView.OnEvent("Click", FileViewClick)
-    RecentView.OnEvent("DoubleClick", OpenRecentItem)
+    RecentView.OnEvent("DoubleClick", FileViewDoubleClickObserved)
     RecentView.OnEvent("ContextMenu", RecentContextMenu)
     RecentView.OnEvent("ItemSelect", RecentItemSelect)
 
@@ -192,7 +192,7 @@ CreatePanelFileView(visible := true) {
     view := Panel.AddListView(ScalePanelGuiOptions(options),
         ["文件", "修改时间"])
     view.OnEvent("Click", FileViewClick)
-    view.OnEvent("DoubleClick", OpenFileViewItem)
+    view.OnEvent("DoubleClick", FileViewDoubleClickObserved)
     view.OnEvent("ContextMenu", FileViewContextMenu)
     view.OnEvent("ItemSelect", FileViewItemSelect)
     InstallFileViewColumnResizeTracking(view)

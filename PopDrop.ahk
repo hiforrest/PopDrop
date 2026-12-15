@@ -105,7 +105,8 @@ global DROP_ADAPTER_UNSUPPORTED := "Unsupported"
 isMainHotkeySelfTest := A_Args.Length && A_Args[1] = "--self-test-main-hotkey"
 isInternalReorderSelfTest := A_Args.Length
     && A_Args[1] = "--self-test-internal-reorder"
-isSelfTest := isMainHotkeySelfTest || isInternalReorderSelfTest
+isFileOpenSelfTest := A_Args.Length && A_Args[1] = "--self-test-file-open"
+isSelfTest := isMainHotkeySelfTest || isInternalReorderSelfTest || isFileOpenSelfTest
     || (A_Args.Length && A_Args[1] = "--self-test")
 
 if A_Args.Length >= 3 && A_Args[1] = "--thumbnail-cache-worker" {
@@ -627,6 +628,7 @@ global FilePointerGestureSerial := 0
 ; rows. This prevents a header press from entering native item selection or
 ; the single-click file activation state machine.
 global FolderGroupHeaderGesture := 0
+global FilePointerPreviousClick := 0
 global LastPointerActivationKey := ""
 global LastPointerActivationTick := 0
 
@@ -665,7 +667,7 @@ if isSelfTest {
     if isInternalReorderSelfTest
         RunInternalReorderDiagnosticSuite()
     else
-        RunSelfTests(isMainHotkeySelfTest)
+        RunSelfTests(isMainHotkeySelfTest, isFileOpenSelfTest)
     ExitApp(0)
 }
 
@@ -737,6 +739,7 @@ OnMessage(0x004E, FileViewNotify)         ; WM_NOTIFY (group header click)
 #Include modules\CacheMaintenance.ahk
 #Include modules\RuntimeIndex.ahk
 #Include modules\ScanCacheIntegrity.inc
+#Include modules\FileOpenTrace.ahk
 #Include modules\ItemActions.ahk
 #Include modules\ContextMenus.ahk
 #Include modules\PointerInput.ahk
