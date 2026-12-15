@@ -80,6 +80,23 @@
 长期架构决策见 [ADR 0001](docs/adr/0001-decouple-internal-reorder-view-and-persistence.md)；
 原生行映射和局部更新见 [工作区热视图](HOT_WORKSPACE_VIEWS.md)。
 
+## 固定项布局的完整性边界（Ticket 06）
+
+- 工作区固定项的 `FileN` 路径序列与可选 `BreakAfter`（以逗号分隔的、从 1 开始的段末位置）
+  共同定义布局，保存在 `[WorkspacePinned:<workspaceId>]`。缺少边界键的旧配置表示无手动换行；
+  无有效边界时移除该键，重复、越界和非法边界不成为文件项。配置版本保持 31。
+- 固定项拖拽和插入/删除手动换行均复用同区域排序事务。同一工作区的待保存候选同时携带
+  路径顺序与边界，后续请求合并为最新整组候选，原子提交确认、外部修改冲突、重试/放弃、
+  重载和退出沿用 Ticket 02 边界；不能只保存其中一个字段或把已呈现布局当作已保存布局。
+- 普通添加、取消固定、已确认的文件移动或重命名等更新真实路径时，相应调整边界，保留
+  仍存在项目的排列段归属并清理空段。各工作区独立维护；自然换行不写配置。
+- 手动边界本身是布局元数据，单独变化不要求重新扫描文件系统。热视图必须验证路径签名、
+  边界签名和原生分组归属，不能仅凭路径顺序相同复用旧布局。分组内部视觉顺序与逻辑行序
+  一致性要求见 [工作区热视图](HOT_WORKSPACE_VIEWS.md)。
+
+长期决策见 [ADR 0004](docs/adr/0004-pinned-layout-break-boundaries.md)，
+验收记录见 [Ticket 06](.scratch/popdrop-i1/issues/06-pinned-items-manual-line-breaks.md)。
+
 ## 跨栏文件操作的结果确认边界（Ticket 03）
 
 - `modules/CrossGroupDrop.ahk` 管理内部跨栏复制/移动请求，同一时刻仅受理一个在途操作；

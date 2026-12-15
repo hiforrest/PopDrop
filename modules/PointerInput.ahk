@@ -10,7 +10,7 @@ FileViewLeftButtonDown(wParam, lParam, msg, hwnd) {
     global ManualSourceReorderActive, ManualSourceReorderPath
     global ManualSourceReorderSourceId
     global FilePointerGesture, FilePointerGestureSerial, FilePointerPreviousClick
-    global FolderGroupHeaderGesture
+    global FolderGroupHeaderGesture, ActiveWorkspaceId
     global OPEN_MODE_SINGLE
 
     isMainView := IsObject(FileView) && hwnd = FileView.Hwnd
@@ -39,6 +39,15 @@ FileViewLeftButtonDown(wParam, lParam, msg, hwnd) {
     ; otherwise icon view can treat the same point as an item/selection area.
     CancelFolderGroupHeaderGesture()
     if isMainView {
+        markerPath := HitTestPinnedBreakMarker(hwnd, x, y)
+        if markerPath != "" {
+            CancelFilePointerGesture()
+            FolderGroupHeaderGesture := {Hwnd: hwnd, PinnedBreakPath: markerPath,
+                WorkspaceId: ActiveWorkspaceId, PathMap: ItemPaths}
+            PreviewSuppress("pinned-break", false)
+            DllCall("user32\SetCapture", "ptr", hwnd, "ptr")
+            return 0
+        }
         descriptor := FindSourceGroupHeaderAtPoint(hwnd, x, y)
         if IsObject(descriptor) && HasProp(descriptor, "GroupId")
             && descriptor.GroupId {
@@ -388,7 +397,7 @@ FileViewLeftButtonUp(wParam, lParam, msg, hwnd) {
 }
 
 CompleteFolderGroupHeaderClick(hwnd, lParam) {
-    global FolderGroupHeaderGesture
+    global FolderGroupHeaderGesture, ActiveWorkspaceId, ItemPaths
     if !IsObject(FolderGroupHeaderGesture)
         return false
 
@@ -403,10 +412,17 @@ CompleteFolderGroupHeaderClick(hwnd, lParam) {
     if hwnd = gesture.Hwnd {
         x := SignedMouseCoordinate(lParam & 0xFFFF)
         y := SignedMouseCoordinate((lParam >> 16) & 0xFFFF)
-        descriptor := FindSourceGroupHeaderAtPoint(hwnd, x, y)
-        if IsObject(descriptor) && HasProp(descriptor, "GroupId")
-            && descriptor.GroupId = gesture.GroupId
-            ToggleFolderGroupCollapsed(gesture.GroupId)
+        if HasProp(gesture, "PinnedBreakPath") {
+            if StrLower(gesture.WorkspaceId) = StrLower(ActiveWorkspaceId)
+                && ObjPtr(gesture.PathMap) = ObjPtr(ItemPaths)
+                && PathsEqual(gesture.PinnedBreakPath, HitTestPinnedBreakMarker(hwnd, x, y))
+                EditPinnedBreak(gesture.WorkspaceId, gesture.PinnedBreakPath, false)
+        } else {
+            descriptor := FindSourceGroupHeaderAtPoint(hwnd, x, y)
+            if IsObject(descriptor) && HasProp(descriptor, "GroupId")
+                && descriptor.GroupId = gesture.GroupId
+                ToggleFolderGroupCollapsed(gesture.GroupId)
+        }
     }
     return true
 }
@@ -917,8 +933,13 @@ HitTestPinnedReorderRow(hwnd, x, y) {
         return 0
 
     row := HitTestListRow(hwnd, x, y)
-    if IsPinnedItemRow(row)
+    if IsPinnedItemRow(row) && PointInListRect(x, y, GetListItemBounds(hwnd, row))
         return row
+    ; A real source item is never a pin, even if a native group rectangle
+    ; overlaps its edge. Only supplement a missing or inconsistent hit.
+    if row && ItemOpenContexts.Has(row) && !IsPinnedItemRow(row)
+        && PointInListRect(x, y, GetListItemBounds(hwnd, row))
+        return 0
 
     ; LVM_HITTEST 在图标/标签之外的可见行区域可能返回 -1。使用原生
     ; LVIR_BOUNDS 补充命中，兼容缩略图、列表视图、DPI、缩放和滚动。
@@ -1255,7 +1276,12 @@ ResolveInternalReorderPlacement(hwnd, x, y, dropTarget := unset,
     targetPath := ItemPaths[row]
     sourceKey := PathKey(sourcePath), targetKey := PathKey(targetPath)
     if !IsObject(indexes) || !indexes.Has(sourceKey) || !indexes.Has(targetKey)
-        || !IsReorderMove(indexes[sourceKey], indexes[targetKey], after)
+        return 0
+    canMove := kind = "pinned"
+        ? IsPinnedLayoutMove(indexes[sourceKey], indexes[targetKey], after,
+            ActivePinnedVisualBreaks())
+        : IsReorderMove(indexes[sourceKey], indexes[targetKey], after)
+    if !canMove
         return 0
     return {Hwnd: hwnd, Path: targetPath, After: after,
         Horizontal: horizontal, Bounds: bounds}
@@ -1478,7 +1504,7 @@ ApplyInternalReorderLocalView(kind, sourceId, order) {
     global ActiveWorkspaceId, PanelRenderedWorkspaceId, PanelRenderedScanRevision
     global PanelRenderedScanComplete, CurrentScanRevision, CurrentScanComplete
     global PanelRenderSignature, DropGroupSelectionRestoreInProgress, SelectedFilePaths
-    global PanelRenderInProgress
+    global PanelRenderInProgress, GroupDropTargets
     if !IsObject(FileView) || PanelRenderInProgress
         || StrLower(PanelRenderedWorkspaceId) != StrLower(ActiveWorkspaceId)
         return false
@@ -1486,7 +1512,42 @@ ApplyInternalReorderLocalView(kind, sourceId, order) {
         CollectInternalReorderVisibleRows(kind, sourceId), order)
     if !IsObject(plan)
         return false
+    checkPinnedLayout := false
+    if kind = "pinned" && !IsTextWorkspace() && GroupDropTargets.Has(1) {
+        descriptor := GroupDropTargets[1]
+        oldSignature := HasProp(descriptor, "NativeBreakSignature")
+            ? descriptor.NativeBreakSignature : ""
+        nextSignature := PinnedBreakSignature(ActivePinnedVisualBreaks())
+        checkPinnedLayout := oldSignature != nextSignature
+    }
     if !plan.Length {
+        if kind = "pinned" && !IsTextWorkspace() {
+            PreviewInvalidateList("reorder")
+            previousRestore := DropGroupSelectionRestoreInProgress
+            DropGroupSelectionRestoreInProgress := true
+            FileView.Opt("-Redraw")
+            try {
+                if !ApplyPinnedNativeLayout(ActivePinnedVisualBreaks(), order.Length) {
+                    PanelRenderSignature := ""
+                    return false
+                }
+            } catch {
+                PanelRenderSignature := ""
+                return false
+            } finally {
+                FileView.Opt("+Redraw")
+                DropGroupSelectionRestoreInProgress := previousRestore
+            }
+            DllCall("user32\InvalidateRect", "ptr", FileView.Hwnd,
+                "ptr", 0, "int", true)
+            if checkPinnedLayout {
+                DllCall("user32\UpdateWindow", "ptr", FileView.Hwnd)
+                if !PinnedNativeVisualOrderMatches(ActivePinnedVisualBreaks(), order.Length) {
+                    PanelRenderSignature := ""
+                    return false
+                }
+            }
+        }
         PanelRenderSignature := ComputePanelRenderSignature()
         PanelRenderedScanRevision := CurrentScanRevision
         PanelRenderedScanComplete := CurrentScanComplete
@@ -1523,6 +1584,9 @@ ApplyInternalReorderLocalView(kind, sourceId, order) {
                 else if ItemFolderPaths.Has(row)
                     ItemFolderPaths.Delete(row)
             }
+            if kind = "pinned" && !IsTextWorkspace()
+                && !ApplyPinnedNativeLayout(ActivePinnedVisualBreaks(), order.Length)
+                throw Error("无法更新固定项原生分隔边界。")
             for move in plan
                 SetInternalReorderNativeState(move.Row, 0)
             for move in plan
@@ -1546,8 +1610,16 @@ ApplyInternalReorderLocalView(kind, sourceId, order) {
             PanelRenderedScanRevision := CurrentScanRevision
             PanelRenderedScanComplete := CurrentScanComplete
         } finally FileView.Opt("+Redraw")
-        for move in plan
-            InvalidateNativeListRow(FileView.Hwnd, move.Row)
+        if checkPinnedLayout {
+            DllCall("user32\InvalidateRect", "ptr", FileView.Hwnd,
+                "ptr", 0, "int", true)
+            DllCall("user32\UpdateWindow", "ptr", FileView.Hwnd)
+            if !PinnedNativeVisualOrderMatches(ActivePinnedVisualBreaks(), order.Length)
+                throw Error("固定项原生视觉顺序与逻辑顺序不一致。")
+        } else {
+            for move in plan
+                InvalidateNativeListRow(FileView.Hwnd, move.Row)
+        }
         MainHotkeyTraceMark("internal-reorder-local-rows", "count=" plan.Length)
         return true
     } catch as err {
@@ -1613,17 +1685,24 @@ ReorderPinnedPath(sourcePath, targetPath, placeAfter) {
     workspace := FindWorkspace(ActiveWorkspaceId, Workspaces)
     if !IsObject(workspace)
         return false
-    order := BuildReorderedPaths(PinnedPaths, sourcePath, targetPath, placeAfter)
-    if !IsObject(order)
+    candidate := BuildPinnedLayoutMove(PinnedPaths,
+        WorkspacePinnedBreaks(workspace.Value), sourcePath, targetPath, placeAfter)
+    if !IsObject(candidate)
         return false
-
+    order := candidate.Paths
+    orderChanged := !PathArraysEqual(PinnedPaths, order)
+    ; Invisible boundaries must not turn an equivalent list/Text drop into
+    ; an apparent successful reorder. Icon view can change just the boundary.
+    if !orderChanged && !ActivePinnedVisualBreaks().Length
+        return false
     allowLocal := CanUseInternalReorderLocalView()
-    nextResult := CurrentScanResult.Clone()
-    QueueInternalReorderSave("pinned", ActiveWorkspaceId, "", order)
+    nextResult := orderChanged ? CurrentScanResult.Clone() : 0
+    QueueInternalReorderSave("pinned", ActiveWorkspaceId, "", order, candidate.Breaks)
+    workspace.Value.PinnedBreaks := candidate.Breaks
     RestoreActivePinnedPaths(order)
-    ; Pin membership is unchanged; no new noise override or filesystem scan
-    ; is needed just to change the display order.
-    PublishReorderedScanSnapshot(nextResult, "pinned-order-change")
+    ; A boundary-only change is presentation metadata, not scan data.
+    if orderChanged
+        PublishReorderedScanSnapshot(nextResult, "pinned-order-change")
     RenderInternalReorder("pinned", "", order, allowLocal)
     return true
 }

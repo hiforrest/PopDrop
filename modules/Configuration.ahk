@@ -155,7 +155,20 @@ ReadPinnedPathsFromDocument(doc, section) {
     return result
 }
 
-WritePinnedPathsToDocument(doc, section, paths, area := 3) {
+WritePinnedPathsToDocument(doc, section, paths, area := 3, breaks := unset) {
+    workspacePins := SubStr(StrLower(section), 1, 16) = "workspacepinned:"
+    if workspacePins {
+        if !IsSet(breaks) {
+            rawBreaks := doc.GetValue(section, "BreakAfter", "")
+            breaks := []
+            if rawBreaks != "" {
+                oldPaths := ReadPinnedPathsFromDocument(doc, section)
+                oldBreaks := ParsePinnedBreaks(rawBreaks, oldPaths.Length)
+                breaks := ProjectPinnedBreaks(oldPaths, oldBreaks, paths)
+            }
+        } else
+            breaks := ParsePinnedBreaks(PinnedBreakSignature(breaks), paths.Length)
+    }
     knownKeys := []
     knownSet := Map()
     for entry in doc.GetEntries(section) {
@@ -172,6 +185,14 @@ WritePinnedPathsToDocument(doc, section, paths, area := 3) {
         }
     }
     doc.ReplaceKnownKeys(section, entries, knownKeys, area)
+    if workspacePins {
+        if breaks.Length
+            doc.SetValue(section, "BreakAfter", PinnedBreakSignature(breaks), area)
+        else
+            doc.RemoveValue(section, "BreakAfter")
+        return breaks
+    }
+    return []
 }
 
 UniqueMigratedWorkspaceName(doc) {
@@ -1029,6 +1050,7 @@ LoadWorkspaceDefinitions() {
         result.Push({Id: id, Name: name, Type: type, Hotkey: hotkey,
             SourceRefs: refs,
             PinnedPaths: pinnedPaths,
+            PinnedBreaks: LoadWorkspacePinnedBreaks(id, pinnedPaths.Length),
             Sources: [], Errors: [], Valid: true})
     }
     if !result.Length

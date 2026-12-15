@@ -282,8 +282,11 @@ PopulatePanel() {
 
     if IsTextWorkspace()
         ApplyTextBlockCardView()
-    else
+    else {
         ApplyViewMode()
+        if !ApplyPinnedNativeLayout(ActivePinnedVisualBreaks(), visiblePinnedPaths.Length)
+            throw Error("无法应用固定项的手动换行布局。")
+    }
     ; Apply context-sensitive source task links while redraw is still disabled,
     ; so a scan refresh never flashes stale links from a previous invocation.
     UpdateSaveDialogGroupTaskLinks()
@@ -374,7 +377,8 @@ RestoreStableScanViewState(restore) {
     }
 }
 
-InsertListGroup(groupId, header, collapsed := false) {
+InsertListGroup(groupId, header, collapsed := false,
+    noHeader := false, insertIndex := -1) {
     global FileView
     groupSize := A_PtrSize = 8 ? 152 : 96
     group := Buffer(groupSize, 0)
@@ -385,10 +389,12 @@ InsertListGroup(groupId, header, collapsed := false) {
         ; LVGF_HEADER | LVGF_STATE | LVGF_GROUPID
     NumPut("ptr", StrPtr(header), group, 8)
     NumPut("int", groupId, group, A_PtrSize = 8 ? 36 : 24)
-    NumPut("uint", 0x1, group, stateMaskOffset) ; LVGS_COLLAPSED
-    NumPut("uint", collapsed ? 0x1 : 0, group, stateOffset)
-    DllCall("user32\SendMessageW", "ptr", FileView.Hwnd, "uint", 0x1091,
-        "ptr", -1, "ptr", group.Ptr, "ptr") ; LVM_INSERTGROUPW
+    NumPut("uint", 0x1 | (noHeader ? 0x4 : 0), group, stateMaskOffset)
+        ; LVGS_COLLAPSED | LVGS_NOHEADER
+    NumPut("uint", (collapsed ? 0x1 : 0) | (noHeader ? 0x4 : 0),
+        group, stateOffset)
+    return DllCall("user32\SendMessageW", "ptr", FileView.Hwnd, "uint", 0x1091,
+        "ptr", insertIndex, "ptr", group.Ptr, "int") ; LVM_INSERTGROUP
 }
 
 SetListItemGroup(row, groupId) {
@@ -397,8 +403,8 @@ SetListItemGroup(row, groupId) {
     NumPut("uint", 0x100, item, 0) ; LVIF_GROUPID
     NumPut("int", row - 1, item, 4)
     NumPut("int", groupId, item, A_PtrSize = 8 ? 52 : 40)
-    DllCall("user32\SendMessageW", "ptr", FileView.Hwnd, "uint", 0x104C,
-        "ptr", 0, "ptr", item.Ptr, "ptr") ; LVM_SETITEMW
+    return DllCall("user32\SendMessageW", "ptr", FileView.Hwnd, "uint", 0x104C,
+        "ptr", 0, "ptr", item.Ptr, "int") ; LVM_SETITEMW
 }
 
 SetListItemImageIndex(row, imageIndex) {
@@ -1591,6 +1597,7 @@ ComputePanelRenderSignature() {
     return StrLower(ActiveWorkspaceId) "|" CurrentConfigFingerprint
         . "|" ResultSignature({Folders: CurrentScanResult.Folders, Recent: []})
         . "|p=" JoinNormalizedPaths(PinnedPaths)
+        . "|pb=" PinnedBreakSignature(ActivePinnedBreaks())
         . "|v=" ViewMode "|t=" ThumbnailSize
         . "|q=" TextBlockSearchQuery
         . "|titleOnly=" (titleOnly ? 1 : 0)

@@ -25,6 +25,16 @@ python -m unittest discover -s tests -v
 跨平台静态与纯逻辑回归测试，其中包含终端首尾换行清理、宿主识别契约、单次投送、
 中文自然语言规则正反例和普通窗口回归。
 
+固定项手动换行专项验证（Ticket 06）：
+
+```powershell
+AutoHotkey64.exe /ErrorStdOut /Validate .\PopDrop.ahk
+AutoHotkey64.exe /ErrorStdOut .\PopDrop.ahk --self-test-pinned-layout
+AutoHotkey64.exe /ErrorStdOut .\PopDrop.ahk --self-test
+```
+
+专项自测覆盖排列边界、配置往返、异步保存竞争、原生布局及窗口宽度变化、连续跨行与行内排序。使用临时配置和原生测试控件，无需人工操作鼠标；全量自测也包含该专项。退出码为 0 表示该次自测成功。真实鼠标交互、绘制和主观响应速度仍以 Windows 人工验收为准，验收记录见 [Ticket 06](.scratch/popdrop-i1/issues/06-pinned-items-manual-line-breaks.md)。
+
 ## 构建外部投放 helper
 
 ```powershell

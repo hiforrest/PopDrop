@@ -331,6 +331,12 @@ DrawPinnedFileLinkIcon(customDraw) {
     stage := NumGet(customDraw + drawStageOffset, "uint")
     if stage = 1 ; CDDS_PREPAINT
         return 0x20 ; CDRF_NOTIFYITEMDRAW
+    ; NMLVCUSTOMDRAW also reports native group IDs in dwItemSpec.
+    ; A group notification must never be interpreted as a file row.
+    if stage != 0x10001 && stage != 0x10002
+        return 0
+    if NumGet(customDraw + (A_PtrSize = 8 ? 92 : 60), "uint") != 0
+        return 0 ; LVCDI_ITEM only
     if stage = 0x10001 { ; CDDS_ITEMPREPAINT
         row := NumGet(customDraw + itemOffset, "uptr") + 1
         return IsPinnedLinkRow(row) ? 0x10 : 0 ; CDRF_NOTIFYPOSTPAINT
@@ -354,6 +360,7 @@ DrawPinnedFileLinkIcon(customDraw) {
     if !dpi
         dpi := 96
     DrawPinnedLinkIcon(hdc, right, bottom, dpi, 0, 0)
+    DrawPinnedBreakMarker(hdc, row)
     return 0
 }
 
@@ -489,7 +496,7 @@ CleanupTextSourcePinIcons() {
 }
 
 FileViewContextMenu(list, row, isRightClick, x, y) {
-    global FileView, ItemPaths
+    global FileView, ItemPaths, ActiveWorkspaceId, ViewMode
     if !IsObject(FileView) || list.Hwnd != FileView.Hwnd
         return
     CancelFilePointerGesture()
@@ -552,8 +559,10 @@ FileViewContextMenu(list, row, isRightClick, x, y) {
     if !paths.Length
         paths := [path]
     alternate := ContextMenuGestureIsAlternate(list.Hwnd, isRightClick)
+    pinnedWorkspace := IsPinnedItemRow(row) && !IsTextWorkspace()
+        && ViewMode != "List" ? ActiveWorkspaceId : ""
     ShowConfiguredContextMenu(
-        paths, path, list.Gui.Hwnd, x, y, alternate)
+        paths, path, list.Gui.Hwnd, x, y, alternate, pinnedWorkspace)
     PreviewRecoverAfterInteraction()
 }
 
@@ -1801,7 +1810,8 @@ ExecuteSourceRemoval(workspaceId, sourceId, settingsSyncState := 0) {
 }
 
 ShowConfiguredContextMenu(
-    paths, clickedPath, ownerHwnd, x, y, alternate := false
+    paths, clickedPath, ownerHwnd, x, y, alternate := false,
+    pinnedWorkspace := ""
 ) {
     global DefaultContextMenu, CONTEXT_MENU_SYSTEM
     global ContextMenuDispatchActive
@@ -1815,7 +1825,7 @@ ShowConfiguredContextMenu(
                 paths, clickedPath, ownerHwnd, x, y)
         else
             ShowPopDropContextMenu(
-                paths, clickedPath, ownerHwnd, x, y)
+                paths, clickedPath, ownerHwnd, x, y, pinnedWorkspace)
     } finally {
         ContextMenuDispatchActive := false
     }
@@ -1836,8 +1846,8 @@ RevealItemsFromPopDropMenu(itemPaths, itemName, itemPos, menuObject) {
     return RevealItemsInFileManager(itemPaths)
 }
 
-ShowPopDropContextMenu(paths, clickedPath, ownerHwnd, x, y) {
-    global PinnedPaths, DefaultContextMenu, CONTEXT_MENU_POPDROP
+ShowPopDropContextMenu(paths, clickedPath, ownerHwnd, x, y, pinnedWorkspace := "") {
+    global PinnedPaths, DefaultContextMenu, CONTEXT_MENU_POPDROP, ActiveWorkspaceId
 
     if IsTextWorkspace()
         return ShowTextBlockContextMenu(
@@ -1858,6 +1868,8 @@ ShowPopDropContextMenu(paths, clickedPath, ownerHwnd, x, y) {
     usedMenuLabels[StrLower("复制路径")] := true
     usedMenuLabels[StrLower("添加到固定项")] := true
     usedMenuLabels[StrLower("从固定项移除")] := true
+    usedMenuLabels[StrLower("在此项后插入换行")] := true
+    usedMenuLabels[StrLower("删除此项后的换行")] := true
     usedMenuLabels[StrLower("重命名…")] := true
     usedMenuLabels[StrLower("删除")] := true
     usedMenuLabels[StrLower("更多系统操作…")] := true
@@ -1952,6 +1964,18 @@ ShowPopDropContextMenu(paths, clickedPath, ownerHwnd, x, y) {
         contextMenu.Disable(addText)
     if !removeCount
         contextMenu.Disable(removeText)
+
+    if pinnedWorkspace != "" && StrLower(pinnedWorkspace) = StrLower(ActiveWorkspaceId)
+        && paths.Length = 1 {
+        if IsObject(ChangePinnedLayoutBreak(PinnedPaths, ActivePinnedBreaks(),
+            clickedPath, true))
+            contextMenu.Add("在此项后插入换行",
+                EditPinnedBreak.Bind(pinnedWorkspace, clickedPath, true))
+        else if IsObject(ChangePinnedLayoutBreak(PinnedPaths, ActivePinnedBreaks(),
+            clickedPath, false))
+            contextMenu.Add("删除此项后的换行",
+                EditPinnedBreak.Bind(pinnedWorkspace, clickedPath, false))
+    }
 
     contextMenu.Add()
     renameText := "重命名…"
