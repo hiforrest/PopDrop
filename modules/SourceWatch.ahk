@@ -8,18 +8,20 @@ SourceWatcherSettingsSignature() {
     global Workspaces, ShowRecentSidebar, CacheDir
     raw := "recent=" (ShowRecentSidebar ? 1 : 0)
         . "|cache=" StrLower(RTrim(CacheDir, "\"))
+    parts := []
     for workspace in Workspaces {
-        raw .= "|workspace=" StrLower(workspace.Id)
+        part := "|workspace=" StrLower(workspace.Id)
         for folder in GetWorkspaceWatchFolders(workspace) {
             key := folder.SourceId != "" ? folder.SourceId
                 : ResolveFolderSourceId(folder.Name, folder.Path)
             subtree := folder.DisplayScope != "FilesOnly"
                 || folder.FolderTimeMode = "LatestContent"
-            raw .= "|" key "|" StrLower(RTrim(folder.Path, "\"))
+            part .= "|" key "|" StrLower(RTrim(folder.Path, "\"))
                 . "|" (subtree ? 1 : 0)
         }
+        parts.Push(part)
     }
-    return HashString(raw)
+    return HashString(raw Sort(JoinArray(parts, "`n")))
 }
 
 GetWorkspaceWatchFolders(workspace) {

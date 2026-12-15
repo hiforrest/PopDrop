@@ -351,10 +351,16 @@ GetPopDropStartupShortcutPath() {
     return startup "\PopDrop.lnk"
 }
 
-ApplyStartupShortcut(enabled) {
+ApplyStartupShortcut(enabled, strict := false) {
     shortcut := GetPopDropStartupShortcutPath()
     if !enabled {
-        try FileDelete(shortcut)
+        if strict {
+            if FileExist(shortcut)
+                FileDelete(shortcut)
+            if FileExist(shortcut)
+                throw Error("无法移除开机启动快捷方式。")
+        } else
+            try FileDelete(shortcut)
         return
     }
     try {
