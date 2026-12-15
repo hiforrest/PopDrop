@@ -533,8 +533,9 @@ ActionExtensionMatchesPath(path, extensions) {
                 return true
             continue
         }
-        if StrLen(name) >= StrLen(extension)
-            && SubStr(name, -StrLen(extension) + 1) = StrLower(extension)
+        if StrLen(extension) && StrLen(name) >= StrLen(extension)
+            && SubStr(name, StrLen(name) - StrLen(extension) + 1)
+                = StrLower(extension)
             return true
     }
     return false
@@ -1005,6 +1006,8 @@ ArrayContainsTextInsensitive(values, target) {
 
 HandleStatusAction(*) {
     global LastOpenAppUndoState, OpenApps, CurrentStatusAction
+    if HandleInternalReorderSaveStatus()
+        return
     if IsObject(CurrentStatusAction) {
         action := CurrentStatusAction
         CurrentStatusAction := 0

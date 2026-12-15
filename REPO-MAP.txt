@@ -1,4 +1,4 @@
-﻿.claude\打包说明.md
+﻿.claude\鎵撳寘璇存槑.md
 .gitignore
 .scratch\popdrop-i1\issues\01-main-hotkey-workspace.md
 .scratch\popdrop-i1\issues\02-internal-reorder-feedback-and-speed.md
@@ -6,6 +6,7 @@
 .scratch\popdrop-i1\issues\04-settings-responsive-save.md
 .scratch\popdrop-i1\issues\05-reliable-file-double-click.md
 .scratch\popdrop-i1\README.md
+.workbuddy-ai\memory\2026-12-15.md
 assets\app.ico
 assets\empty-folder.ico
 assets\icon-lnk.ico
@@ -43,6 +44,7 @@ dev_doc\FILE_PREVIEW_TEST_REPORT.md
 dev_doc\final-draft-human.md
 dev_doc\FOLDER_SOURCE_DROP_TEST_REPORT.md
 dev_doc\SOURCE_MANAGEMENT_TEST_REPORT.md
+docs\adr\0001-decouple-internal-reorder-view-and-persistence.md
 DROP_DIAGNOSTIC_README.txt
 ExternalDrop.ahk
 FileManager.ahk
@@ -57,8 +59,10 @@ modules\DropTarget.ahk
 modules\FileOperations.ahk
 modules\ForegroundFile.ahk
 modules\ForegroundFileResolver.ahk
+modules\InternalReorderSave.ahk
 modules\ItemActions.ahk
 modules\Lifecycle.ahk
+modules\MainHotkey.ahk
 modules\OpenApps.ahk
 modules\PanelDialogs.ahk
 modules\PanelUi.ahk
@@ -97,9 +101,18 @@ RELEASE_NOTES_v1.0.0.md
 RELEASE_NOTES_v2.0.0.md
 REPO-MAP.txt
 SettingsGui.ahk
+t02-r06-results\validate-after-20.txt
+t02-r06-results\validate-after-500.txt
+t02-r06-results\validate-before-20.txt
+t02-r06-results\validate-before-500.txt
 TERMINAL_SEND_VALIDATION.md
 test_filter.cpp
 THIRD_PARTY_NOTICES.md
 tools\ForegroundFileProbe.ahk
+tools\MainHotkeyNativeProbe.ahk
+tools\MainHotkeyPerfProbe.ps1
+tools\T02-R06-Perf.ps1
+tools\T02-R06-perf-manifest.json
+tools\T02-R06-perf-overlays.zip
 USAGE.md
 WORKSPACE_CONTENT_INTEGRITY.md

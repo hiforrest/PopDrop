@@ -1016,10 +1016,15 @@ SavePinnedFiles() {
 }
 
 WritePinnedFilesConfig(tempPath) {
-    global PinnedPaths, ActiveWorkspaceId, CONFIG_VERSION
+    global PinnedPaths, ActiveWorkspaceId
+    WriteWorkspacePinnedOrderConfig(ActiveWorkspaceId, PinnedPaths, tempPath)
+}
+
+WriteWorkspacePinnedOrderConfig(workspaceId, paths, tempPath) {
+    global CONFIG_VERSION
     doc := OpenPopDropConfig(tempPath)
     WritePinnedPathsToDocument(doc,
-        "WorkspacePinned:" ActiveWorkspaceId, PinnedPaths, 3)
+        "WorkspacePinned:" workspaceId, paths, 3)
     doc.SetValue("Workspaces", "PinnedScopeVersion", "1", 3)
     doc.SetValue("General", "ConfigVersion", CONFIG_VERSION, 1)
     doc.Save()

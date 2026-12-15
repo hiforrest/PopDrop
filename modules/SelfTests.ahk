@@ -18,7 +18,7 @@ RunSelfTests(mainHotkeyOnly := false) {
             RunWorkspacePersistenceSelfTests()
             RunWorkspaceSelfTests()
             RunMainHotkeySelfTests()
-            FileAppend("PopDrop v" APP_VERSION " " testLabel ": PASS`n", "*")
+            FileAppend("PopDrop v" APP_VERSION " " testLabel ": PASS`n", "*", "UTF-8")
             return
         }
         RunConfigDocumentSelfTests()
@@ -31,6 +31,7 @@ RunSelfTests(mainHotkeyOnly := false) {
         RunSourceRemovalConfigSelfTests()
         RunNoiseFilterSelfTests()
         RunManualSortSelfTests()
+        RunInternalReorderSelfTests()
         RunWorkspaceSelfTests()
         RunMainHotkeySelfTests()
         RunCacheMaintenanceSelfTests()
@@ -562,14 +563,14 @@ RunSelfTests(mainHotkeyOnly := false) {
             && launcherSource.StripOrderPrefix
             && launcherSource.HideExtensions,
             "Launcher 文件夹类型应用完整默认特性")
-        FileAppend("PopDrop v" APP_VERSION " " testLabel ": PASS`n", "*")
+        FileAppend("PopDrop v" APP_VERSION " " testLabel ": PASS`n", "*", "UTF-8")
     } catch as err {
         FileAppend("PopDrop v" APP_VERSION " " testLabel
-            ": FAIL - " err.Message "`n", "*")
+            ": FAIL - " err.Message "`n", "*", "UTF-8")
         FileAppend("错误位置：" err.File ":" err.Line "`n"
             . "发生位置：" err.What "`n"
             . "附加信息：" err.Extra "`n"
-            . "调用栈：`n" err.Stack "`n", "*")
+            . "调用栈：`n" err.Stack "`n", "*", "UTF-8")
         ExitApp(1)
     }
 }
@@ -669,7 +670,7 @@ RunWorkspacePersistenceSelfTests() {
         NumPut("UChar", 0xFE, b, 3)
         AssertSelfTest(!BuffersEqual(a, b), "配置字节比较：末尾高位字节不同")
         FileAppend("工作区保存自测：160 个来源节，首次事务 "
-            . elapsed " ms（诊断值，不作为机器性能验收结论）`n", "*")
+            . elapsed " ms（诊断值，不作为机器性能验收结论）`n", "*", "UTF-8")
     } finally {
         ConfigPath := previousPath
         LoadedConfigStamp := previousStamp
@@ -680,6 +681,511 @@ RunWorkspacePersistenceSelfTests() {
 InjectWorkspacePersistenceConflict(path, suffix, tempPath) {
     WriteActiveWorkspaceState("text-a", "files-a", tempPath)
     FileAppend(suffix, path, "UTF-16")
+}
+
+RunInternalReorderDiagnosticSuite() {
+    try {
+        RunInternalReorderSelfTests()
+        FileAppend("Ticket 02 排序逻辑与事务自测：PASS（通过）`n",
+            "*", "UTF-8")
+        ; Isolate the synchronous config cost from the GUI and scan/cache
+        ; maintenance. These are native Windows filesystem samples, not
+        ; pointer-to-paint measurements or PF-01 acceptance results.
+        for count in [20, 500] {
+            RunInternalReorderConfigTiming(count, 30)
+            RunInternalReorderNativeViewTiming(count, 30)
+        }
+        FileAppend("Ticket 02 独立诊断：PASS（通过）`n"
+            . "PF-01 原生拖拽与绘制：NOT EXECUTED（未执行）`n",
+            "*", "UTF-8")
+    } catch as err {
+        FileAppend("Ticket 02 独立诊断：FAIL（不通过）- "
+            . err.Message "`n错误位置：" err.File ":" err.Line
+            . "`n调用栈：`n" err.Stack "`n", "*", "UTF-8")
+        ExitApp(1)
+    }
+}
+
+InternalReorderDiagnosticClock() {
+    static frequency := 0
+    if !frequency {
+        if !DllCall("kernel32\QueryPerformanceFrequency",
+            "int64*", &frequency, "int")
+            throw Error("无法取得性能计数器频率")
+    }
+    ticks := 0
+    if !DllCall("kernel32\QueryPerformanceCounter", "int64*", &ticks, "int")
+        throw Error("无法取得性能计数器")
+    return ticks * 1000.0 / frequency
+}
+
+InternalReorderDiagnosticSummary(label, samples) {
+    if !samples.Length {
+        FileAppend(label "：NOT EXECUTED（未执行）`n", "*", "UTF-8")
+        return
+    }
+    sorted := []
+    for sample in samples {
+        at := sorted.Length + 1
+        while at > 1 && sorted[at - 1] > sample
+            at -= 1
+        sorted.InsertAt(at, sample)
+    }
+    FileAppend(Format("{}：样本={}，P50={:.3f} ms，P95={:.3f} ms，最大={:.3f} ms`n",
+        label, sorted.Length, sorted[Ceil(sorted.Length * 0.50)],
+        sorted[Ceil(sorted.Length * 0.95)], sorted[sorted.Length]),
+        "*", "UTF-8")
+}
+
+RunInternalReorderConfigTiming(count, repeats) {
+    global ConfigPath, LoadedConfigStamp, CONFIG_VERSION
+    previousPath := ConfigPath
+    previousStamp := LoadedConfigStamp
+    testPath := A_Temp "\PopDrop-reorder-timing-"
+        . DllCall("kernel32\GetCurrentProcessId", "uint")
+        . "-" A_TickCount "-" count ".ini"
+    paths := []
+    Loop count
+        paths.Push("C:\PopDrop-Reorder-Diagnostic\项目-"
+            . Format("{:04}", A_Index) ".txt")
+    fixture := "; <PopDrop:area 1>`r`n[General]`r`nConfigVersion="
+        . CONFIG_VERSION "`r`n; <PopDrop:area 2>`r`n"
+        . "; <PopDrop:area 3>`r`n[Workspaces]`r`nOrder=files-a`r`n"
+        . "[Workspace:files-a]`r`nName=排序诊断`r`nType=Files`r`n"
+        . "[Sources]`r`nOrder=`r`n[WorkspacePinned:files-a]`r`n"
+    for index, path in paths
+        fixture .= "File" Format("{:03}", index) "=" path "`r`n"
+    fixture .= "; <PopDrop:area 4>`r`n; <PopDrop:area 5>`r`n"
+        . "; <PopDrop:area 6>`r`n"
+    buildSamples := [], saveSamples := [], verifySamples := []
+    failures := 0
+    try {
+        FileAppend(fixture, testPath, "UTF-16")
+        ConfigPath := testPath
+        LoadedConfigStamp := GetConfigFileStamp()
+        FileAppend("固定项配置诊断：项目数=" count
+            . "；计划样本=" repeats "；独立临时配置，无真实文件`n",
+            "*", "UTF-8")
+        Loop repeats {
+            sampleIndex := A_Index
+            try {
+                ; Alternate a known last-to-first move and its inverse.
+                ; The independent expected sequence uses an array rotation,
+                ; not BuildReorderedPaths.
+                expected := paths.Clone()
+                if Mod(sampleIndex, 2) {
+                    source := paths[paths.Length], target := paths[1]
+                    after := false
+                    expected.InsertAt(1, expected.Pop())
+                } else {
+                    source := paths[1], target := paths[paths.Length]
+                    after := true
+                    expected.Push(expected.RemoveAt(1))
+                }
+                started := InternalReorderDiagnosticClock()
+                candidate := BuildReorderedPaths(paths, source, target, after)
+                built := InternalReorderDiagnosticClock()
+                AssertSelfTest(IsObject(candidate)
+                    && PathArraysEqual(candidate, expected), "计时：候选顺序")
+                saveStarted := InternalReorderDiagnosticClock()
+                AtomicConfigEdit(WriteWorkspacePinnedOrderConfig.Bind(
+                    "files-a", candidate))
+                saved := InternalReorderDiagnosticClock()
+                ; Reopen the actual durable config, compare all managed keys.
+                ; Do not include verification work in the save timing.
+                persisted := []
+                for entry in OpenPopDropConfig(testPath).GetEntries(
+                    "WorkspacePinned:files-a") {
+                    if RegExMatch(entry.Key, "i)^File\d+$")
+                        persisted.Push(entry.Value)
+                }
+                AssertSelfTest(persisted.Length = expected.Length,
+                    "计时：保存条目数量")
+                for index, path in expected
+                    AssertSelfTest(persisted[index] == path,
+                        "计时：保存条目顺序")
+                verified := InternalReorderDiagnosticClock()
+                buildSamples.Push(built - started)
+                saveSamples.Push(saved - saveStarted)
+                verifySamples.Push(verified - saved)
+                paths := expected
+                FileAppend(Format("项目={} 样本={} PASS（通过） 构建={:.3f} ms 保存={:.3f} ms 回读={:.3f} ms`n",
+                    count, sampleIndex, built - started, saved - saveStarted,
+                    verified - saved), "*", "UTF-8")
+            } catch as err {
+                failures += 1
+                FileAppend("项目=" count " 样本=" sampleIndex
+                    . " FAIL（不通过）：" err.Message "`n", "*", "UTF-8")
+                ; A failed save makes the next sample's baseline uncertain.
+                ; Stop rather than accidentally measuring an invalid fixture.
+                break
+            }
+        }
+        InternalReorderDiagnosticSummary("候选顺序构建", buildSamples)
+        InternalReorderDiagnosticSummary("原子配置事务", saveSamples)
+        InternalReorderDiagnosticSummary("配置回读验证", verifySamples)
+        FileAppend("失败=" failures "；未执行="
+            . (repeats - buildSamples.Length - failures) "`n", "*", "UTF-8")
+        AssertSelfTest(!failures && buildSamples.Length = repeats,
+            "配置诊断：完成全部样本")
+    } finally {
+        ConfigPath := previousPath
+        LoadedConfigStamp := previousStamp
+        try FileDelete(testPath)
+    }
+}
+
+RunInternalReorderNativeViewTiming(count, repeats) {
+    global FileView, ItemPaths, ItemLabels, ItemFolderPaths, ItemKinds, ItemOpenContexts
+    global PinnedPaths, ActiveWorkspaceId, PanelRenderedWorkspaceId
+    global PanelRenderSignature, PanelRenderedScanRevision, CurrentScanRevision
+    global PanelRenderedScanComplete, CurrentScanComplete
+    global ThumbnailEnhanceQueue, ThumbnailEnhanceGeneration, SelectedFilePaths
+    ; This diagnostic runs only in the isolated self-test process. A real
+    ; common-controls ListView is used, but no PopDrop main GUI or files.
+    guiObj := Gui("+ToolWindow", "PopDrop 排序原生视图自测")
+    imageList := 0
+    samples := [], failures := 0
+    previousCritical := A_IsCritical
+    Critical("On")
+    try {
+        FileView := guiObj.AddListView("w600 h400 Report",
+            ["文件", "修改时间"])
+        FileView.ModifyCol(1, 320)
+        FileView.ModifyCol(2, 180)
+        hwnd := FileView.Hwnd
+        imageList := IL_Create(2, 2, false)
+        AssertSelfTest(imageList != 0, "原生视图：创建图标列表")
+        AssertSelfTest(IL_Add(imageList, A_WinDir "\System32\shell32.dll", 1) > 0
+            && IL_Add(imageList, A_WinDir "\System32\shell32.dll", 2) > 0,
+            "原生视图：建立两种测试图标")
+        FileView.SetImageList(imageList, 1)
+        ItemPaths := Map(), ItemLabels := Map(), ItemFolderPaths := Map()
+        ItemKinds := Map(), ItemOpenContexts := Map()
+        ThumbnailEnhanceQueue := [], SelectedFilePaths := []
+        ThumbnailEnhanceGeneration += 1
+        ActiveWorkspaceId := "reorder-native-test"
+        PanelRenderedWorkspaceId := ActiveWorkspaceId
+        PinnedPaths := []
+        DllCall("user32\SendMessageW", "ptr", hwnd,
+            "uint", 0x109D, "ptr", 1, "ptr", 0, "ptr") ; enable groups
+        InsertListGroup(1, "固定项")
+        InsertListGroup(2, "无关来源", true)
+        expectedByPath := Map()
+        Loop count {
+            path := "C:\PopDrop-Reorder-Diagnostic\项目-"
+                . Format("{:04}", A_Index) ".txt"
+            label := "项目-" Format("{:04}", A_Index)
+            detail := "修改时间-" A_Index
+            icon := Mod(A_Index, 2) + 1
+            row := FileView.Add("Icon" icon, label, detail)
+            SetListItemGroup(row, 1)
+            ItemPaths[row] := path
+            ItemLabels[row] := label
+            ItemKinds[row] := "File"
+            ItemOpenContexts[row] := {Area: "Pinned", GroupId: 1,
+                WorkspaceId: ActiveWorkspaceId}
+            PinnedPaths.Push(path)
+            expectedByPath[path] := {Label: label, Detail: detail, Image: icon - 1}
+        }
+        otherRow := FileView.Add("Icon1", "无关来源项目", "保持不变")
+        SetListItemGroup(otherRow, 2)
+        ItemPaths[otherRow] := "C:\PopDrop-Reorder-Diagnostic\other.txt"
+        ItemLabels[otherRow] := "无关来源项目"
+        ItemKinds[otherRow] := "File"
+        ItemFolderPaths[otherRow] := "C:\PopDrop-Reorder-Diagnostic"
+        ItemOpenContexts[otherRow] := {Area: "Source", GroupId: 2,
+            SourceId: "unrelated", FolderPinned: false,
+            WorkspaceId: ActiveWorkspaceId}
+        selectedPath := PinnedPaths[1]
+        FileView.Modify(1, "Select Focus")
+        ; Show without activation so native messages and paint can complete.
+        ; The temporary window needs no interaction and closes automatically.
+        guiObj.Show("NA w620 h420")
+        DllCall("user32\UpdateWindow", "ptr", hwnd)
+        AssertSelfTest(IsListGroupCollapsed(hwnd, 2),
+            "原生视图：无关来源初始折叠")
+        PanelRenderedScanRevision := CurrentScanRevision
+        PanelRenderedScanComplete := CurrentScanComplete
+        PanelRenderSignature := ComputePanelRenderSignature()
+        FileAppend("原生 ListView 局部更新诊断：项目数=" count
+            . "；计划样本=" repeats "；不含真实鼠标输入或磁盘保存`n",
+            "*", "UTF-8")
+        Loop repeats {
+            sampleIndex := A_Index
+            expected := PinnedPaths.Clone()
+            if Mod(sampleIndex, 2)
+                expected.Push(expected.RemoveAt(1))
+            else
+                expected.InsertAt(1, expected.Pop())
+            try {
+                topBefore := DllCall("user32\SendMessageW", "ptr", hwnd,
+                    "uint", 0x1027, "ptr", 0, "ptr", 0, "int")
+                PinnedPaths := expected
+                started := InternalReorderDiagnosticClock()
+                AssertSelfTest(ApplyInternalReorderLocalView("pinned", "", expected),
+                    "原生视图：局部更新成功（不允许回退重建）")
+                applied := InternalReorderDiagnosticClock()
+                DllCall("user32\UpdateWindow", "ptr", hwnd)
+                painted := InternalReorderDiagnosticClock()
+                AssertSelfTest(FileView.Hwnd = hwnd && FileView.GetCount() = count + 1,
+                    "原生视图：保留原控件与全部项目")
+                topAfter := DllCall("user32\SendMessageW", "ptr", hwnd,
+                    "uint", 0x1027, "ptr", 0, "ptr", 0, "int")
+                AssertSelfTest(topBefore = topAfter,
+                    "原生视图：保持原生列表顶部索引")
+                AssertSelfTest(IsListGroupCollapsed(hwnd, 2)
+                    && NativeListRowGroupId(hwnd, otherRow - 1) = 2
+                    && FileView.GetText(otherRow, 1) = "无关来源项目"
+                    && FileView.GetText(otherRow, 2) = "保持不变",
+                    "原生视图：无关来源行、分组与折叠状态不变")
+                for row, path in expected {
+                    data := ReadInternalReorderRow(row)
+                    wanted := expectedByPath[path]
+                    AssertSelfTest(data.Path = path && data.Text1 = wanted.Label
+                        && data.Text2 = wanted.Detail && data.Image = wanted.Image
+                        && NativeListRowGroupId(hwnd, row - 1) = 1,
+                        "原生视图：显示内容、图标、分组与行映射一致")
+                }
+                selectedRow := FileView.GetNext(0)
+                focusedRow := FileView.GetNext(0, "F")
+                AssertSelfTest(selectedRow && focusedRow
+                    && ItemPaths[selectedRow] = selectedPath
+                    && ItemPaths[focusedRow] = selectedPath
+                    && !FileView.GetNext(selectedRow),
+                    "原生视图：选择与焦点跟随项目身份")
+                samples.Push(painted - started)
+                FileAppend(Format("原生视图 项目={} 样本={} PASS（通过） 局部更新={:.3f} ms 绘制返回={:.3f} ms 总计={:.3f} ms`n",
+                    count, sampleIndex, applied - started, painted - applied,
+                    painted - started), "*", "UTF-8")
+            } catch as err {
+                failures += 1
+                FileAppend("原生视图 项目=" count " 样本=" sampleIndex
+                    . " FAIL（不通过）：" err.Message "`n", "*", "UTF-8")
+                break
+            }
+        }
+        InternalReorderDiagnosticSummary("原生局部更新与绘制返回", samples)
+        FileAppend("失败=" failures "；未执行="
+            . (repeats - samples.Length - failures) "`n", "*", "UTF-8")
+        AssertSelfTest(!failures && samples.Length = repeats,
+            "原生视图：全部样本验证通过")
+    } finally {
+        if imageList && IsObject(FileView)
+            try FileView.SetImageList(0, 1)
+        guiObj.Destroy()
+        if imageList
+            IL_Destroy(imageList)
+        FileView := 0
+        ItemPaths := Map(), ItemLabels := Map(), ItemFolderPaths := Map()
+        ItemKinds := Map(), ItemOpenContexts := Map()
+        PinnedPaths := []
+        ActiveWorkspaceId := "", PanelRenderedWorkspaceId := ""
+        PanelRenderSignature := "", SelectedFilePaths := []
+        Critical(previousCritical)
+    }
+}
+
+RunInternalReorderSelfTests() {
+    a := "C:\sort\a.txt", b := "C:\sort\b.txt", c := "C:\sort\c.txt"
+    original := [a, b, c]
+    moved := BuildReorderedPaths(original, c, a, false)
+    AssertSelfTest(IsObject(moved) && PathArraysEqual(moved, [c, a, b]),
+        "排序：末项插入首项之前")
+    moved := BuildReorderedPaths(original, a, c, true)
+    AssertSelfTest(IsObject(moved) && PathArraysEqual(moved, [b, c, a]),
+        "排序：首项插入末项之后")
+    AssertSelfTest(!IsObject(BuildReorderedPaths(original, b, a, true)),
+        "排序：相邻项等价位置不提交")
+    AssertSelfTest(!IsObject(BuildReorderedPaths(original, b, b, false)),
+        "排序：自身不提交")
+    AssertSelfTest(!IsObject(BuildReorderedPaths(original, a,
+        "C:\sort\missing.txt", true)), "排序：非法目标不提交")
+    AssertSelfTest(PathArraysEqual(original, [a, b, c]),
+        "排序：构建候选不修改已确认顺序")
+    bounds := {Left: 10, Top: 20, Right: 110, Bottom: 60}
+    AssertSelfTest(!ReorderPlaceAfter(bounds, 59, 59, true)
+        && ReorderPlaceAfter(bounds, 60, 20, true),
+        "排序：横轴中点与纵坐标无关")
+    AssertSelfTest(!ReorderPlaceAfter(bounds, 109, 39, false)
+        && ReorderPlaceAfter(bounds, 10, 40, false),
+        "排序：纵轴中点与横坐标无关")
+    plan := BuildInternalReorderRowPlan(
+        [{Row: 2, Path: a}, {Row: 3, Path: b}, {Row: 4, Path: c}],
+        [c, "C:\sort\hidden.txt", a, b])
+    AssertSelfTest(IsObject(plan) && plan.Length = 3
+        && plan[1].Row = 2 && plan[1].From = 4
+        && plan[2].Row = 3 && plan[2].From = 2
+        && plan[3].Row = 4 && plan[3].From = 3,
+        "排序：仅重新映射同区可见行，隐藏项目保持持久化位置")
+    plan := BuildInternalReorderRowPlan(
+        [{Row: 2, Path: a}, {Row: 3, Path: b}, {Row: 4, Path: c}],
+        [a, c, b])
+    AssertSelfTest(IsObject(plan) && plan.Length = 2
+        && plan[1].Row = 3 && plan[2].Row = 4,
+        "排序：未变化的行不需要更新")
+    AssertSelfTest(!IsObject(BuildInternalReorderRowPlan(
+        [{Row: 2, Path: a}, {Row: 3, Path: b}], [a, c])),
+        "排序：候选缺少可见项目时禁止局部更新")
+    RunInternalReorderPersistenceSelfTests(a, b, c)
+    RunInternalReorderWorkerSelfTests(a, b, c)
+}
+
+RunInternalReorderWorkerSelfTests(a, b, c) {
+    global ConfigPath, LoadedConfigStamp, CONFIG_VERSION
+    previousPath := ConfigPath, previousStamp := LoadedConfigStamp
+    directory := A_Temp "\PopDrop-reorder-worker-test-"
+        . DllCall("kernel32\GetCurrentProcessId", "uint") "-" A_TickCount
+    testPath := directory "\config.ini"
+    state := InternalReorderSaveState()
+    previousCritical := A_IsCritical
+    Critical("On")
+    try {
+        DirCreate(directory)
+        ; The production editor requires an existing valid config document.
+        ; Seed the isolated fixture before invoking the real transaction.
+        FileAppend("; <PopDrop:area 1>`r`n[General]`r`nConfigVersion="
+            . CONFIG_VERSION "`r`n; <PopDrop:area 2>`r`n"
+            . "; <PopDrop:area 3>`r`n[Workspaces]`r`nOrder=files-a`r`n"
+            . "[Workspace:files-a]`r`nName=文件`r`nType=Files`r`n"
+            . "[Sources]`r`nOrder=`r`n"
+            . "; <PopDrop:area 4>`r`n; <PopDrop:area 5>`r`n"
+            . "; <PopDrop:area 6>`r`n", testPath, "UTF-16")
+        ConfigPath := testPath
+        LoadedConfigStamp := GetConfigFileStamp()
+        OpenPopDropConfig(testPath).Validate()
+        AtomicConfigEdit(WriteWorkspacePinnedOrderConfig.Bind(
+            "files-a", [a, b, c]))
+        AssertSelfTest(PathArraysEqual(LoadWorkspacePinnedPaths("files-a"),
+            [a, b, c]), "排序：异步测试初始配置及顺序回读")
+        FileAppend("排序异步测试初始配置：PASS（通过）`n", "*", "UTF-8")
+        QueueInternalReorderSave("pinned", "files-a", "", [c, a, b])
+        PollInternalReorderSave()
+        AssertSelfTest(IsObject(state.Job),
+            "排序：真实保存进程已启动；错误=" state.Error)
+        ; Queue two later gestures while the first immutable request exists.
+        ; The newest order in the same section wins; separate sections must
+        ; survive coalescing.
+        QueueInternalReorderSave("pinned", "files-a", "", [b, c, a])
+        QueueInternalReorderSave("pinned", "files-a", "", [a, c, b])
+        QueueInternalReorderSave("text", "text-source", "", [b, a, c])
+        QueueInternalReorderSave("manual", "manual-source", "C:\sort", [c, b, a])
+        flushed := FlushInternalReorderSaves()
+        AssertSelfTest(flushed,
+            "排序：等待真实异步事务完成；错误="
+            . (state.Error != "" ? state.Error : "无具体错误（可能超时）"))
+        AssertSelfTest(!InternalReorderSaveBusy()
+            && PathArraysEqual(LoadWorkspacePinnedPaths("files-a"), [a, c, b]),
+            "排序：连续异步提交保留最新顺序")
+        doc := OpenPopDropConfig(testPath)
+        AssertSelfTest(PathArraysEqual(ReadPinnedPathsFromDocument(
+            doc, "TextSourcePinned:text-source"), [b, a, c]),
+            "排序：跨区域队列保留 Text 来源顺序")
+        AssertSelfTest(PathArraysEqual(LoadConfiguredSourcePaths(
+            "SourceManualOrder:manual-source", "C:\sort"), [c, b, a]),
+            "排序：跨区域队列保留手动来源顺序")
+        QueueInternalReorderSave("pinned", "files-a", "", [c, b, a])
+        ; An external edit after the enqueue and before worker dispatch is
+        ; deterministic here because the self-test owns the Critical thread.
+        FileAppend("; 异步排序外部修改测试`r`n", testPath, "UTF-16")
+        AssertSelfTest(!FlushInternalReorderSaves()
+            && InternalReorderSaveBusy() && state.Error != "",
+            "排序：异步冲突保留未确认顺序，不误报成功")
+        AssertSelfTest(PathArraysEqual(LoadWorkspacePinnedPaths("files-a"),
+            [a, c, b]) && InStr(FileRead(testPath, "UTF-16"),
+                "异步排序外部修改测试"),
+            "排序：异步冲突保留磁盘顺序及外部编辑")
+        ; Normal writers cannot race or silently discard that failed queue.
+        rejected := false
+        try AtomicConfigEdit(WriteWorkspacePinnedOrderConfig.Bind(
+            "files-a", [b, a, c]))
+        catch
+            rejected := true
+        AssertSelfTest(rejected && PathArraysEqual(
+            LoadWorkspacePinnedPaths("files-a"), [a, c, b]),
+            "排序：失败队列阻止其他配置写入覆盖顺序")
+        FileAppend("排序异步事务与竞争自测：PASS（通过）`n", "*", "UTF-8")
+    } finally {
+        ; Reset only this isolated self-test's state. No production discard
+        ; handler or user config is involved.
+        if IsObject(state.Job) {
+            DllCall("kernel32\WaitForSingleObject", "ptr", state.Job.Handle,
+                "uint", 15000, "uint")
+            CompleteInternalReorderSave(state)
+        }
+        if !IsObject(state.Job) {
+            state.Pending := Map()
+            state.Baseline := 0
+            state.Error := ""
+            SetTimer(PollInternalReorderSave, 0)
+            try DirDelete(directory, true)
+        }
+        ConfigPath := previousPath
+        LoadedConfigStamp := previousStamp
+        Critical(previousCritical)
+    }
+}
+
+RunInternalReorderPersistenceSelfTests(a, b, c) {
+    global ConfigPath, LoadedConfigStamp, CONFIG_VERSION
+    previousPath := ConfigPath
+    previousStamp := LoadedConfigStamp
+    testPath := A_Temp "\PopDrop-reorder-self-test-"
+        . DllCall("kernel32\GetCurrentProcessId", "uint")
+        . "-" A_TickCount ".ini"
+    try {
+        FileAppend("; <PopDrop:area 1>`r`n[General]`r`nConfigVersion="
+            . CONFIG_VERSION "`r`n; <PopDrop:area 2>`r`n"
+            . "; <PopDrop:area 3>`r`n[Workspaces]`r`nOrder=files-a`r`n"
+            . "[Workspace:files-a]`r`nName=文件`r`nType=Files`r`n"
+            . "[Sources]`r`nOrder=`r`n"
+            . "[WorkspacePinned:files-a]`r`nFile001=" a "`r`nFile002=" b
+            . "`r`nFile003=" c "`r`n"
+            . "; <PopDrop:area 4>`r`n; <PopDrop:area 5>`r`n"
+            . "; <PopDrop:area 6>`r`n", testPath, "UTF-16")
+        ConfigPath := testPath
+        LoadedConfigStamp := GetConfigFileStamp()
+        AtomicConfigEdit(WriteWorkspacePinnedOrderConfig.Bind(
+            "files-a", [c, a, b]))
+        AssertSelfTest(PathArraysEqual(LoadWorkspacePinnedPaths("files-a"),
+            [c, a, b]), "排序保存：重新读取固定项得到已提交顺序")
+        AtomicConfigEdit(WriteWorkspacePinnedOrderConfig.Bind(
+            "files-a", [b, c, a]))
+        AssertSelfTest(PathArraysEqual(LoadWorkspacePinnedPaths("files-a"),
+            [b, c, a]), "排序保存：第二次提交保留最终顺序")
+        before := FileRead(testPath, "RAW")
+        failed := false
+        try AtomicConfigEdit(FailInternalReorderTransaction.Bind(
+            "files-a", [a, b, c]))
+        catch as err
+            failed := InStr(err.Message, "注入排序写入失败") > 0
+        AssertSelfTest(failed && BuffersEqual(before,
+            FileRead(testPath, "RAW")),
+            "排序保存：写入失败不改变最近已确认的配置")
+        failed := false
+        try AtomicConfigEdit(ConflictInternalReorderTransaction.Bind(
+            testPath, "files-a", [a, b, c]))
+        catch as err
+            failed := InStr(err.Message, "其他程序修改") > 0
+        AssertSelfTest(failed
+            && PathArraysEqual(LoadWorkspacePinnedPaths("files-a"), [b, c, a])
+            && InStr(FileRead(testPath, "UTF-16"), "外部排序冲突测试"),
+            "排序保存：外部编辑冲突不覆盖已确认顺序或外部修改")
+    } finally {
+        ConfigPath := previousPath
+        LoadedConfigStamp := previousStamp
+        try FileDelete(testPath)
+    }
+}
+
+FailInternalReorderTransaction(workspaceId, order, tempPath) {
+    WriteWorkspacePinnedOrderConfig(workspaceId, order, tempPath)
+    throw Error("注入排序写入失败")
+}
+
+ConflictInternalReorderTransaction(configPath, workspaceId, order, tempPath) {
+    WriteWorkspacePinnedOrderConfig(workspaceId, order, tempPath)
+    FileAppend("; 外部排序冲突测试`r`n", configPath, "UTF-16")
 }
 
 RunManualSortSelfTests() {

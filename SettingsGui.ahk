@@ -154,6 +154,11 @@ OpenSettingsGui() {
     SettingsDialog := 0
     SettingsController := 0
 
+    if !FlushInternalReorderSaves() {
+        ShowPanelMsgBox("排序尚未可靠保存，请在状态栏处理后再打开设置。",
+            "无法打开设置", "Icon!")
+        return 0
+    }
     BeginAutoHidePause()
     try {
     draft := LoadSettingsIntoDraft()

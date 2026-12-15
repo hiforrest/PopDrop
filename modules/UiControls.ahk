@@ -1032,6 +1032,7 @@ DrawFooterTextItem(drawItemPtr) {
 
 RedrawFooterTextControls(*) {
     global StatusText, TransferStatusText
+    RefreshInternalReorderSaveStatus()
     for control in [StatusText, TransferStatusText] {
         if !IsObject(control)
             continue

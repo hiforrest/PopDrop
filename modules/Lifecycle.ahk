@@ -6,6 +6,14 @@ Cleanup(*) {
     global FileOperationSinkCallbacks, DropTargetCallbacks
     global OpenAppActionSerialTasks
     global SourceRemovalDialog
+    ; Reload/normal process exit must not abandon an in-flight replacement.
+    ; Returning nonzero cancels an ordinary AHK exit before cleanup starts.
+    if !FlushInternalReorderSaves() {
+        try ShowPanelMsgBox("排序尚未可靠保存，已取消退出或重载。"
+            . "`n请打开面板，点击状态栏重试或放弃未保存顺序。",
+            "排序尚未保存", "Icon!")
+        return 1
+    }
     MainHotkeyTraceFlush()
     StopAutoHideWatchdog()
     CancelAutoHideCheck()

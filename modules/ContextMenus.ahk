@@ -13,10 +13,21 @@ FileViewNotify(wParam, lParam, msg, hwnd) {
     code := NumGet(lParam + 0, A_PtrSize * 2, "int")
     if code = -184 ; LVN_LINKCLICK
         return HandleFileViewGroupTaskLink(lParam)
-    if code = -12
-        return IsTextWorkspace()
+    if code = -12 {
+        global InternalReorderMark
+        stage := NumGet(lParam + (A_PtrSize = 8 ? 24 : 12), "uint")
+        hasMark := IsObject(InternalReorderMark)
+            && InternalReorderMark.Hwnd = hwndFrom
+        if stage = 2 { ; CDDS_POSTPAINT
+            if hasMark
+                DrawInternalReorderMark(lParam)
+            return 0
+        }
+        result := IsTextWorkspace()
             ? DrawTextBlockCard(lParam)
             : DrawPinnedFileLinkIcon(lParam)
+        return stage = 1 && hasMark ? result | 0x10 : result
+    }
 }
 
 FolderGroupCollapseKey(workspaceId, sourceId, path) {
