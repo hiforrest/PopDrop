@@ -22,7 +22,8 @@ BeginShellDrag(paths, ownerHwnd, itemContexts := 0) {
             ; next explicit click or Alt+Tab away will hide it normally.
             KeepTemporaryPanelVisibleAfterDrag()
         } finally {
-            EndAutoHidePause()
+            try EndAutoHidePause()
+            finally CrossGroupDropSourceReturned()
         }
     }
 }
@@ -135,9 +136,13 @@ BeginTextDrag(text, ownerHwnd, paths := 0, itemContexts := 0) {
     }
     finally {
         ActiveInternalDragContext := 0
-        DataRelease(dataObject.Ptr)
-        KeepTemporaryPanelVisibleAfterDrag()
-        EndAutoHidePause()
+        try {
+            DataRelease(dataObject.Ptr)
+            KeepTemporaryPanelVisibleAfterDrag()
+        } finally {
+            try EndAutoHidePause()
+            finally CrossGroupDropSourceReturned()
+        }
     }
     return effect
 }

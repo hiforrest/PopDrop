@@ -164,3 +164,25 @@ r32 曾尝试改写 worker 请求序列化并让缩略图 worker 跨进程交付
 R05 原生局部更新自测及 R07 用户确认的人工验收已通过；真实拖拽的 PF-01 四组正式性能测量
 尚未执行，不以阶段计时替代端到端指标。验收记录以
 [Ticket 02](.scratch/popdrop-i1/issues/02-internal-reorder-feedback-and-speed.md) 为准。
+
+## 跨栏投放的独立反馈与异步交接（Ticket 03）
+
+跨栏目标提示由既有投放解析结果驱动：合法目标使用当前 ListView 原生分组矩形及 postpaint
+接缝绘制独立边框，不设置整组选中状态或通过选择快照修复视觉副作用。目标及矩形不变时合并
+无效绘制请求；离开合法目标或结束拖拽时清理提示。跨栏边框与同区域插入线各自表示不同落点
+语义，切换时不得残留旧提示。
+
+内部投放到 Files / TextSource 时，主进程显示已受理反馈，待源 OLE 拖拽收尾后启动独立
+文件操作进程；实际结果交回主进程，沿用既有映射和刷新入口。完整性边界见
+[工作区内容完整性](WORKSPACE_CONTENT_INTEGRITY.md) 和
+[ADR 0002](docs/adr/0002-decouple-cross-group-drop-feedback-and-file-operation.md)。
+
+临时窗口模式下，跨栏投放不应因程序自身焦点交接而隐藏面板。R04 使原生及 AHK 自动隐藏
+路径共享保护判断，并在交接期间临时观察明确的离开输入；普通鼠标移动、松手及模拟输入不视为
+主动离开。Worker 完成后仍等待文件操作待刷新状态清除及面板前台状态连续稳定（当前实现
+750 ms），用户主动切换应用或显式隐藏仍可解除保护。可选 `POPDROP_HOTKEY_TRACE` 用于
+追踪焦点与隐藏路径，不将诊断模式作为正常运行前提。
+
+R04 诊断模式下 M01–M06 已获用户确认通过；正常性能前后对照与慢 I/O 组尚未执行。
+具体证据及未完成的验证以
+[Ticket 03](.scratch/popdrop-i1/issues/03-cross-group-drop-feedback-and-speed.md) 为准。

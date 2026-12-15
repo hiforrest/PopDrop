@@ -582,6 +582,7 @@ ActivateWorkspace(workspaceId, mainHotkeyAction := 0) {
     Critical("On")
     try {
     PreviewSuppress("workspace", false)
+    ResetActiveDropSession(true)
     previousWorkspaceType := ActiveWorkspaceType
     phaseTick := A_TickCount
     RememberActiveWorkspaceFileView()
@@ -1561,8 +1562,10 @@ ApplyWindowMode() {
         StartAutoHideWatchdog()
     else
         StopAutoHideWatchdog()
-    if WindowMode != WINDOW_MODE_TEMPORARY
+    if WindowMode != WINDOW_MODE_TEMPORARY {
+        CrossGroupDropForgetPanelFocus()
         CancelAutoHideCheck()
+    }
 }
 
 ; ──── 临时面板自动隐藏 ────
@@ -1618,6 +1621,8 @@ AutoHideNativeTimerProc(hwnd, message, timerId, tick) {
     foreground := DllCall("user32\GetForegroundWindow", "ptr")
     if !foreground || foreground = panelHwnd
         return
+    if CrossGroupDropProtectsAutoHide(foreground)
+        return
     if QuickPreviewNativeProtectsAutoHide(foreground, tick)
         return
     ; Same-process popups and any window explicitly owned by the panel are
@@ -1644,6 +1649,7 @@ AutoHideNativeTimerProc(hwnd, message, timerId, tick) {
         return
     ; Hide the real HWND first. Internal cleanup is deliberately a second
     ; phase, so the user's visible result does not depend on any AHK state.
+    CrossGroupDropTraceFocus("hide-native-timer", foreground)
     DllCall("user32\ShowWindow", "ptr", panelHwnd, "int", 0)
     DllCall("user32\PostMessageW", "ptr", A_ScriptHwnd,
         "uint", AUTO_HIDE_NATIVE_HIDDEN_MESSAGE,
@@ -1662,6 +1668,7 @@ AutoHideNativeHidden(wParam, lParam, msg, hwnd) {
         return
     ; Synchronize AHK-owned preview, drag and selection state after the native
     ; guard has already made the panel invisible.
+    CrossGroupDropTraceFocus("hide-native-cleanup", wParam)
     if PanelVisible
         HidePanel()
     else {
@@ -1720,8 +1727,12 @@ AutoHideExternalForegroundChanged(wParam, lParam, msg, hwnd) {
         || !PanelVisible || !IsObject(Panel)
         return
     foreground := AutoHideForegroundWindow()
+    if IsObject(CrossGroupDropQueue().FocusJob)
+        CrossGroupDropTraceFocus("foreground-event", foreground)
     if !foreground || foreground = Panel.Hwnd
         || IsOwnedByPanel(foreground)
+        return
+    if CrossGroupDropProtectsAutoHide(foreground)
         return
     if QuickPreviewSessionOwnsWindow(foreground) {
         StartAutoHideWatchdog()
@@ -1746,6 +1757,8 @@ PanelActivationChanged(wParam, lParam, msg, hwnd) {
         return
 
     activationState := wParam & 0xFFFF
+    if IsObject(CrossGroupDropQueue().FocusJob)
+        CrossGroupDropTraceFocus(activationState ? "panel-activated" : "panel-deactivated")
     if activationState != 0 {
         ; A native ListView can return from an external preview with its view
         ; style reset to icon mode. Correct it after activation completes even
@@ -1813,6 +1826,8 @@ AutoHideWatchdog() {
     if activeHwnd = Panel.Hwnd
         || (activeHwnd && IsOwnedByPanel(activeHwnd))
         return
+    if CrossGroupDropProtectsAutoHide(activeHwnd)
+        return
     if QuickPreviewSessionOwnsWindow(activeHwnd)
         return
     ; This independent path does not rely on WM_ACTIVATE arriving. A short
@@ -1849,6 +1864,10 @@ TryAutoHidePanel() {
         return
     if activeHwnd && IsOwnedByPanel(activeHwnd)
         return
+    if CrossGroupDropProtectsAutoHide(activeHwnd) {
+        ScheduleAutoHideCheck(100)
+        return
+    }
 
     ; 用户可能正在点击或刚开始拖动，等待物理按键释放
     if GetKeyState("LButton", "P")
@@ -1879,6 +1898,7 @@ TryAutoHidePanel() {
     if AutoHidePauseDepth > 0
         AutoHidePauseDepth := 0
 
+    CrossGroupDropTraceFocus("hide-ahk-timer", activeHwnd)
     HidePanel()
 }
 
@@ -1989,6 +2009,11 @@ BuildTrayMenu() {
 }
 
 RequestExitPopDrop(*) {
+    if CrossGroupDropBusy() {
+        ShowPanelMsgBox("跨栏文件操作仍在进行中，请等待明确结果后退出。",
+            "文件操作进行中", "Icon!")
+        return
+    }
     if !FlushInternalReorderSaves() {
         ShowPanelMsgBox("排序尚未可靠保存，已取消退出。"
             . "`n请打开面板，点击状态栏重试或放弃未保存顺序。",
@@ -2639,6 +2664,7 @@ HidePanelCore() {
     global Panel, PanelVisible, SourceRemovalDialog, AutoHidePauseDepth
     global SaveDialogTaskLinksVisible, PanelRenderSignature
     traceToken := MainHotkeyTraceBegin("hide")
+    CrossGroupDropTraceFocus("hide-core-enter")
     try {
     if AutoHideGuiOwnerAlive(SourceRemovalDialog) {
         try WinActivate("ahk_id " SourceRemovalDialog.Hwnd)
@@ -2648,6 +2674,7 @@ HidePanelCore() {
     ; panel into an unhideable topmost window.
     if IsObject(SourceRemovalDialog)
         SourceRemovalDialog := 0
+    CrossGroupDropForgetPanelFocus()
     CancelFilePointerGesture()
     SetTimer(BuildNextTextBlockSearchIndex, 0)
     ResetPanelIconHover()
@@ -3485,8 +3512,7 @@ HideFolderDropMode() {
     ; every DragOver when a visible pinned group is the active drop target.
     if !FolderDropUiVisible
         return
-    SetAddSourceDropHover(false)
-    SetPinnedDropHover(false)
+    SetDropToolbarHover()
     if IsObject(FolderDropAddSourceButton)
         FolderDropAddSourceButton.Visible := false
     if IsObject(FolderDropPinnedZone)
