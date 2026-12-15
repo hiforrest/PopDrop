@@ -362,9 +362,10 @@ EnsureWorkspaceTypeDefaults(doc, originalVersion := "") {
             ConfigDefaultValue("General", "MainHotkeyWorkspaceMode",
                 MAIN_HOTKEY_LAST_WORKSPACE), 1)
 
-    lastFileId := Trim(doc.GetValue(
-        "General", "LastFileWorkspaceId", ""))
-    if !WorkspaceIdHasDocumentType(doc, lastFileId, "Files") {
+    ; Initialize missing legacy memory, but do not replace an existing
+    ; (possibly deleted/retyped) stable ID with an unvalidated guess.
+    ; Runtime resolution can choose the first *valid* Files workspace.
+    if !ConfigDocumentContainsKey(doc, "General", "LastFileWorkspaceId") {
         activeId := Trim(doc.GetValue("Workspaces", "Active", ""))
         lastFileId := WorkspaceIdHasDocumentType(doc, activeId, "Files")
             ? activeId : firstFileId
@@ -627,6 +628,32 @@ EnsureConfigEncoding() {
 }
 
 LoadSettings(*) {
+    return LoadSettingsGuarded()
+}
+
+LoadSettingsGuarded(expectedShowGeneration := unset) {
+    global PanelShowFinishGeneration, PanelVisible
+    previousCritical := A_IsCritical
+    Critical("On")
+    try {
+        ; A deferred show-finish may have been interrupted by a new F2
+        ; collector during its configuration stamp check. Checking and
+        ; suspending the gesture must be one indivisible decision.
+        if IsSet(expectedShowGeneration)
+            && (expectedShowGeneration != PanelShowFinishGeneration
+                || !PanelVisible) {
+            MainHotkeyTraceMark("show-finish-stale", "before=settings-reload")
+            return false
+        }
+        ResetMainHotkeyGesture(1, "settings-begin")
+    } finally Critical(previousCritical)
+    try {
+        LoadSettingsCore()
+        return true
+    } finally ResetMainHotkeyGesture(-1, "settings-end")
+}
+
+LoadSettingsCore() {
     global ConfigPath, ConfiguredHotkey, DoubleHotkeyWorkspaceId
     global LastFileWorkspaceId, MainHotkeyWorkspaceMode
     global MaxFilesPerFolder
@@ -868,8 +895,6 @@ LoadSettings(*) {
     Workspaces := LoadWorkspaceDefinitions()
     TextSourcePinnedPaths := LoadTextSourcePinnedState(Workspaces)
     ActiveWorkspaceId := ReadActiveWorkspaceId(Workspaces)
-    LastFileWorkspaceId := ResolveFileWorkspaceId(
-        LastFileWorkspaceId, Workspaces, ActiveWorkspaceId)
     activeWorkspace := 0
     for workspace in Workspaces {
         FolderSettings := workspace.SourceRefs
@@ -1060,23 +1085,58 @@ FindWorkspace(workspaceId, workspaceList := 0) {
     return 0
 }
 
+IsValidHotkeyWorkspace(workspace, expectedType) {
+    return IsObject(workspace)
+        && ParseWorkspaceType(workspace.Type) = expectedType
+        && (!HasProp(workspace, "Valid") || workspace.Valid)
+}
+
 ResolveFileWorkspaceId(preferredId, workspaceList := 0, fallbackId := "") {
     global Workspaces, WORKSPACE_TYPE_FILES
     if !IsObject(workspaceList)
         workspaceList := Workspaces
     preferred := FindWorkspace(preferredId, workspaceList)
     if IsObject(preferred)
-        && ParseWorkspaceType(preferred.Value.Type) = WORKSPACE_TYPE_FILES
+        && IsValidHotkeyWorkspace(preferred.Value, WORKSPACE_TYPE_FILES)
         return preferred.Value.Id
     fallback := FindWorkspace(fallbackId, workspaceList)
     if IsObject(fallback)
-        && ParseWorkspaceType(fallback.Value.Type) = WORKSPACE_TYPE_FILES
+        && IsValidHotkeyWorkspace(fallback.Value, WORKSPACE_TYPE_FILES)
         return fallback.Value.Id
     for workspace in workspaceList {
-        if ParseWorkspaceType(workspace.Type) = WORKSPACE_TYPE_FILES
+        if IsValidHotkeyWorkspace(workspace, WORKSPACE_TYPE_FILES)
             return workspace.Id
     }
     return ""
+}
+
+ResolveMainHotkeyTextId(workspaceId, workspaces) {
+    found := FindWorkspace(workspaceId, workspaces)
+    return IsObject(found) && IsValidHotkeyWorkspace(found.Value, "Text")
+        ? found.Value.Id : ""
+}
+
+ResolveMainHotkeyAction(kind, visible, activeId, lastFileId,
+    mode, textId, workspaces) {
+    if kind = "Text" {
+        target := ResolveMainHotkeyTextId(textId, workspaces)
+        ; Settings reload invalidates queued actions. If the target is
+        ; nevertheless gone, never execute a second single or activate Files.
+        return target != "" ? {Kind: "Show", WorkspaceId: target}
+            : {Kind: "None", WorkspaceId: ""}
+    }
+
+    active := FindWorkspace(activeId, workspaces)
+    fromText := IsObject(active)
+        && ParseWorkspaceType(active.Value.Type) = "Text"
+    if visible
+        return {Kind: "Hide", WorkspaceId: ""}
+    defaultId := ResolveDefaultWorkspaceId(workspaces)
+    preferredId := fromText ? lastFileId
+        : (mode = "DefaultWorkspace" ? defaultId : activeId)
+    target := ResolveFileWorkspaceId(preferredId, workspaces, defaultId)
+    return target != "" ? {Kind: "Show", WorkspaceId: target}
+        : {Kind: "Notice", WorkspaceId: ""}
 }
 
 ; ──── 配置验证与筛选函数 ────

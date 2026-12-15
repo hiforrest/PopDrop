@@ -99,10 +99,11 @@ global DROP_ADAPTER_URL := "Url"
 global DROP_ADAPTER_TEXT := "Text"
 global DROP_ADAPTER_UNSUPPORTED := "Unsupported"
 
-if A_Args.Length && A_Args[1] = "--self-test" {
-    RunSelfTests()
-    ExitApp
-}
+; Self-tests need the same in-memory defaults as the main process,
+; but must not acquire the main-instance mutex or initialize the UI.
+isMainHotkeySelfTest := A_Args.Length && A_Args[1] = "--self-test-main-hotkey"
+isSelfTest := isMainHotkeySelfTest
+    || (A_Args.Length && A_Args[1] = "--self-test")
 
 if A_Args.Length >= 3 && A_Args[1] = "--thumbnail-cache-worker" {
     try WinHide("ahk_id " A_ScriptHwnd)
@@ -134,28 +135,31 @@ if A_Args.Length >= 3 && A_Args[1] = "--foreground-handle-worker" {
     ExitApp
 }
 
-; 只有主界面进程拥有托盘图标。必须在 worker 分流之后再打开，
-; 才能消除启动和刷新时短命 worker 图标的一闪而过。
-A_IconHidden := false
-
-; #SingleInstance cannot distinguish the worker from the main process. Keep a
-; small named mutex for the main UI instead, while allowing worker instances.
 global MainInstanceMutex := 0
-MainInstanceMutex := DllCall("kernel32\CreateMutexW", "ptr", 0, "int", 0,
-    "wstr", "Local\PopDrop.Main", "ptr")
-if !MainInstanceMutex || DllCall("kernel32\GetLastError") = 183
-    ExitApp
+if !isSelfTest {
+    ; 只有主界面进程拥有托盘图标。必须在 worker 分流之后再打开，
+    ; 才能消除启动和刷新时短命 worker 图标的一闪而过。
+    A_IconHidden := false
+
+    ; #SingleInstance cannot distinguish the worker from the main process.
+    ; Keep a small named mutex for the main UI, allowing worker instances.
+    MainInstanceMutex := DllCall("kernel32\CreateMutexW", "ptr", 0, "int", 0,
+        "wstr", "Local\PopDrop.Main", "ptr")
+    if !MainInstanceMutex || DllCall("kernel32\GetLastError") = 183
+        ExitApp
+
+    Persistent
+    SetWorkingDir A_ScriptDir
+    DllCall("ole32\OleInitialize", "ptr", 0)
+    OnExit(Cleanup)
+}
 
 ; PopDrop - a topmost recent-file panel for Windows.
 ; The program intentionally uses only AutoHotkey v2 and Windows Shell APIs.
-
-Persistent
-SetWorkingDir A_ScriptDir
-DllCall("ole32\OleInitialize", "ptr", 0)
-OnExit(Cleanup)
-
-global DataRootDir := ResolvePopDropDataRoot()
-global ConfigPath := DataRootDir "\config.ini"
+; Do not resolve/migrate the user's data directory in self-test mode.
+; Tests which exercise config transactions supply their own temporary paths.
+global DataRootDir := isSelfTest ? "" : ResolvePopDropDataRoot()
+global ConfigPath := isSelfTest ? "" : DataRootDir "\config.ini"
 global Panel := 0
 global FileView := 0
 ; A visited workspace keeps its populated native ListView and row metadata.
@@ -356,15 +360,8 @@ global MainHotkeyWorkspaceMode := MAIN_HOTKEY_LAST_WORKSPACE
 ; The main shortcut is parsed as a gesture independently from panel state.
 ; Keeping input collection separate from UI work prevents a fast second press
 ; from being dropped while the first press is loading a workspace.
-global MainHotkeyFirstPressTick := 0
-global MainHotkeyGestureGeneration := 0
-global MainHotkeyGestureArmed := false
-global MainHotkeySecondPressPending := false
-global MainHotkeyRequestedAction := ""
+global MainHotkeyInput := MainHotkeyInputState()
 global MainHotkeyActionRunning := false
-global MainHotkeyAwaitRelease := false
-global MainHotkeyPhysicalKey := ""
-global MainHotkeyClosedTick := 0
 global PanelShowFinishGeneration := 0
 global CudaTextSystemCursorOverridden := false
 global PanelVisible := false
@@ -643,7 +640,16 @@ global AutoHideNativePanelHwnd := 0
 global AutoHideNativeTemporaryEnabled := false
 global AutoHideNativeShownTick := 0
 global AUTO_HIDE_NATIVE_HIDDEN_MESSAGE := 0x8032
+global MAIN_HOTKEY_WAKE_MESSAGE := 0x8033
 
+; Includes above also initialize the preview and other in-memory state
+; required by the existing self-tests. Exit before config or GUI startup.
+if isSelfTest {
+    RunSelfTests(isMainHotkeySelfTest)
+    ExitApp(0)
+}
+
+MainHotkeyTraceMark("session-start", "round=R07")
 EnsureConfig()
 EnsureWorkspaceConfig()
 LoadSettings()
@@ -656,6 +662,7 @@ OnClipboardChange(UpdateClipboardPinnedButton)
 UpdateClipboardPinnedButton()
 ApplyWindowIcon()
 ApplyWindowMode()
+OnMessage(MAIN_HOTKEY_WAKE_MESSAGE, WakeMainHotkeyAction, 2)
 InstallHotkey(ConfiguredHotkey)
 InstallWorkspaceHotkeys()
 BuildTrayMenu()
@@ -704,6 +711,7 @@ OnMessage(0x004E, FileViewNotify)         ; WM_NOTIFY (group header click)
 #Include modules\TerminalTextSend.ahk
 #Include modules\TextBlocks.ahk
 #Include modules\CudaTextIntegration.ahk
+#Include modules\MainHotkey.ahk
 #Include modules\PanelUi.ahk
 #Include modules\SourceWatch.ahk
 #Include modules\CacheMaintenance.ahk

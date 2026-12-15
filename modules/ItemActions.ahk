@@ -260,6 +260,7 @@ QueuePanelWorkspaceSwitch(workspaceId, delayMs := 25, origin := "queued") {
     previousCritical := A_IsCritical
     Critical("On")
     try {
+        ResetMainHotkeyGesture(0, "workspace-select")
         PendingPanelWorkspaceId := found.Value.Id
         PendingPanelWorkspaceOrigin := origin
         generation := ++PanelWorkspaceSwitchGeneration
@@ -281,6 +282,7 @@ QueuePanelWorkspaceCycle(direction) {
     previousCritical := A_IsCritical
     Critical("On")
     try {
+        ResetMainHotkeyGesture(0, "workspace-cycle")
         baseId := PendingPanelWorkspaceId != ""
             ? PendingPanelWorkspaceId : ActiveWorkspaceId
         found := FindWorkspace(baseId)

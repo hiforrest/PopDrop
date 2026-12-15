@@ -1,6 +1,8 @@
 ; Windows runtime self-tests invoked by PopDrop.ahk --self-test.
+; --self-test-main-hotkey runs the config/persistence, workspace and main-hotkey suites;
+; it is not a pass for the full regression suite.
 
-RunSelfTests() {
+RunSelfTests(mainHotkeyOnly := false) {
     global NO_EXTENSION_TOKEN
     global MODE_FILES, MODE_LAUNCHER, SCOPE_FILES_ONLY, SORT_NAME_ASC
     global OPEN_MODE_DOUBLE, OPEN_MODE_SINGLE, SOURCE_OPEN_MODE_INHERIT
@@ -9,8 +11,18 @@ RunSelfTests() {
     global DROP_ADAPTER_URL, DROP_ADAPTER_TEXT, DROP_ADAPTER_UNSUPPORTED
     global WORKSPACE_TYPE_FILES, WORKSPACE_TYPE_TEXT
     global APP_VERSION
+    testLabel := mainHotkeyOnly ? "self-test-main-hotkey" : "self-test"
     try {
+        if mainHotkeyOnly {
+            RunConfigDocumentSelfTests()
+            RunWorkspacePersistenceSelfTests()
+            RunWorkspaceSelfTests()
+            RunMainHotkeySelfTests()
+            FileAppend("PopDrop v" APP_VERSION " " testLabel ": PASS`n", "*")
+            return
+        }
         RunConfigDocumentSelfTests()
+        RunWorkspacePersistenceSelfTests()
         RunPreviewSelfTests()
         RunFileManagerSelfTests()
         RunFolderDropSelfTests()
@@ -20,6 +32,7 @@ RunSelfTests() {
         RunNoiseFilterSelfTests()
         RunManualSortSelfTests()
         RunWorkspaceSelfTests()
+        RunMainHotkeySelfTests()
         RunCacheMaintenanceSelfTests()
         RunOpenAppActionSelfTests()
         RunForegroundFileSelfTests()
@@ -75,8 +88,8 @@ RunSelfTests() {
         AssertSelfTest(TextBlockTitleFromPath(
             "C:\\Blocks\\Visible title.md") = "Visible title",
             "仅标题口径与卡片显示一致且不包含扩展名")
-        ; --self-test runs before the normal UI globals are initialized.
-        ; Supply the scale explicitly so this regression test is startup-safe.
+        ; Supply the scale explicitly: this regression test does not
+        ; depend on a constructed panel or its current DPI.
         searchScopeWidth := TextBlockSearchScopeWidth(1920.0, 1.0)
         AssertSelfTest(Type(searchScopeWidth) = "Integer"
             && searchScopeWidth >= 78
@@ -549,12 +562,124 @@ RunSelfTests() {
             && launcherSource.StripOrderPrefix
             && launcherSource.HideExtensions,
             "Launcher 文件夹类型应用完整默认特性")
-        FileAppend("PopDrop v" APP_VERSION " self-test: PASS`n", "*")
+        FileAppend("PopDrop v" APP_VERSION " " testLabel ": PASS`n", "*")
     } catch as err {
-        FileAppend("PopDrop v" APP_VERSION
-            " self-test: FAIL - " err.Message "`n", "*")
+        FileAppend("PopDrop v" APP_VERSION " " testLabel
+            ": FAIL - " err.Message "`n", "*")
+        FileAppend("错误位置：" err.File ":" err.Line "`n"
+            . "发生位置：" err.What "`n"
+            . "附加信息：" err.Extra "`n"
+            . "调用栈：`n" err.Stack "`n", "*")
         ExitApp(1)
     }
+}
+
+
+RunWorkspacePersistenceSelfTests() {
+    global ConfigPath, LoadedConfigStamp, CONFIG_VERSION
+    previousPath := ConfigPath
+    previousStamp := LoadedConfigStamp
+    testPath := A_Temp "\PopDrop-workspace-persist-self-test-"
+        . DllCall("kernel32\GetCurrentProcessId", "uint")
+        . "-" A_TickCount ".ini"
+    ; Already ordered, including same-rank sources and an unmanaged section.
+    ; Use a large enough document to exercise the repeated-layout hot path.
+    original := "; <PopDrop:area 1>`r`n[General]`r`n"
+        . "ConfigVersion=" CONFIG_VERSION "`r`n"
+        . "LastFileWorkspaceId=files-a`r`n; 人工注释`r`nUnknown=a=b`r`n"
+        . "; <PopDrop:area 2>`r`n; <PopDrop:area 3>`r`n"
+        . "[Workspaces]`r`nOrder=files-a,files-b,text-a`r`nActive=files-a`r`n"
+        . "[Workspace:files-a]`r`nName=文件`r`nType=Files`r`n"
+        . "[Workspace:files-b]`r`nName=文件B`r`nType=Files`r`n"
+        . "[Workspace:text-a]`r`nName=文本`r`nType=Text`r`n"
+        . "[Sources]`r`nOrder=`r`n"
+    Loop 160
+        original .= "[Source:s-" Format("{:03}", A_Index) "]`r`n"
+            . "WorkspaceId=files-a`r`nName=来源" A_Index "`r`n"
+            . "Path=C:\test\folder-" A_Index "`r`n"
+            . "; 保留注释`r`nExtra=a=b`r`n"
+    original .= "[Unmanaged:keep]`r`nValue=未知节`r`n"
+        . "; <PopDrop:area 4>`r`n[OpenApps]`r`nOrder=`r`n"
+        . "; <PopDrop:area 5>`r`n[TransferFavorites]`r`n"
+        . "; <PopDrop:area 6>`r`n[ExcludedFolderNames]`r`n"
+
+    try {
+        FileAppend(original, testPath, "UTF-16")
+        ConfigPath := testPath
+        doc := OpenPopDropConfig(testPath)
+        AssertSelfTest(!doc.Dirty, "大规模有序配置不应被移动或改写")
+
+        started := MainHotkeyClock()
+        AtomicConfigEdit(WriteActiveWorkspaceState.Bind("text-a", "files-a"))
+        elapsed := MainHotkeyClock() - started
+        expected := StrReplace(original, "Active=files-a", "Active=text-a")
+        AssertSelfTest(FileRead(testPath, "UTF-16") == expected,
+            "状态保存只修改 Active，完整保留其他配置和布局")
+        raw := FileRead(testPath, "RAW")
+        AssertSelfTest(NumGet(raw, 0, "UShort") = 0xFEFF
+            && NumGet(raw, 2, "UShort") != 0xFEFF,
+            "状态保存保留单个 UTF-16LE BOM")
+        AtomicConfigEdit(WriteActiveWorkspaceState.Bind("text-a", "files-a"))
+        AssertSelfTest(BuffersEqual(raw, FileRead(testPath, "RAW")),
+            "重复保存相同状态保持完全相同的配置字节")
+        AtomicConfigEdit(WriteActiveWorkspaceState.Bind("files-b", "files-b"))
+        expected := StrReplace(expected, "Active=text-a", "Active=files-b")
+        expected := StrReplace(expected, "LastFileWorkspaceId=files-a",
+            "LastFileWorkspaceId=files-b")
+        AssertSelfTest(FileRead(testPath, "UTF-16") == expected,
+            "最近 Files 与当前工作区一起提交，其他数据不变")
+
+        ; A concurrent external edit must not be overwritten by a stale
+        ; private transaction copy. This deliberately changes the fixture,
+        ; not the user's configuration.
+        externalSuffix := "; 外部编辑必须保留`r`n"
+        rejected := false
+        try AtomicConfigEdit(InjectWorkspacePersistenceConflict.Bind(
+            testPath, externalSuffix))
+        catch as err
+            rejected := InStr(err.Message, "其他程序修改") > 0
+        AssertSelfTest(rejected
+            && FileRead(testPath, "UTF-16") == expected externalSuffix,
+            "状态保存拒绝外部写入冲突，保留外部修改")
+
+        ; Both managed duplicate sections and duplicate keys remain invalid.
+        malformed := [
+            StrReplace(original, "[Sources]", "[Workspaces]`r`n[Sources]"),
+            StrReplace(original, "Unknown=a=b", "Unknown=a=b`r`nUnknown=dup")]
+        for text in malformed {
+            FileDelete(testPath)
+            FileAppend(text, testPath, "UTF-16")
+            before := FileRead(testPath, "RAW")
+            rejected := false
+            try AtomicConfigEdit(WriteActiveWorkspaceState.Bind("text-a", "files-a"))
+            catch as err
+                rejected := InStr(err.Message, "重复配置") > 0
+            AssertSelfTest(rejected && BuffersEqual(before,
+                FileRead(testPath, "RAW")),
+                "拒绝重复配置节或键且不修改原文件")
+        }
+        ; Exact buffer comparisons include NUL, high bytes, length and
+        ; differences at the tail (not merely text equality).
+        a := Buffer(4, 0), b := Buffer(4, 0)
+        NumPut("UInt", 0xFF800100, a)
+        NumPut("UInt", 0xFF800100, b)
+        AssertSelfTest(BuffersEqual(a, b)
+            && BuffersEqual(Buffer(0), Buffer(0))
+            && !BuffersEqual(a, Buffer(3)), "配置字节比较：相等、空、长度不同")
+        NumPut("UChar", 0xFE, b, 3)
+        AssertSelfTest(!BuffersEqual(a, b), "配置字节比较：末尾高位字节不同")
+        FileAppend("工作区保存自测：160 个来源节，首次事务 "
+            . elapsed " ms（诊断值，不作为机器性能验收结论）`n", "*")
+    } finally {
+        ConfigPath := previousPath
+        LoadedConfigStamp := previousStamp
+        try FileDelete(testPath)
+    }
+}
+
+InjectWorkspacePersistenceConflict(path, suffix, tempPath) {
+    WriteActiveWorkspaceState("text-a", "files-a", tempPath)
+    FileAppend(suffix, path, "UTF-16")
 }
 
 RunManualSortSelfTests() {
@@ -610,6 +735,335 @@ RunWorkspaceSelfTests() {
         && workspaces[1].Id = "files-a"
         && workspaces[2].Id = "text-a",
         "工作区下移恢复原顺序")
+}
+
+
+RunMainHotkeySelfTests() {
+    global LastFileWorkspaceId, MainHotkeyInput
+    global PanelShowFinishGeneration, PanelVisible
+    ; Time is input evidence, not the completion time of a UI action.
+    for interval in [100, 300, 400, 500, 599, 600, 601, 700] {
+        input := MainHotkeyInputState()
+        input.KeyDown(1000, true)
+        first := input.Take()
+        AssertSelfTest(IsObject(first) && first.Kind = "Single",
+            "第一次按下立即产生单按动作")
+        input.KeyUp()
+        input.KeyDown(1000 + interval, true)
+        next := input.Take()
+        expected := interval <= 600 ? "Text" : "Single"
+        AssertSelfTest(IsObject(next) && next.Kind = expected,
+            "双按时间边界 " interval " ms")
+        AssertSelfTest(input.IsCurrent(first) = (interval > 600),
+            "双按只取消同一手势未完成的单按")
+    }
+
+    ; The first action has been taken but has not finished. Simulate delivery
+    ; after a 300/500/800 ms blocking activation with the original edge ticks.
+    for blockedMs in [300, 500, 800] {
+        for interval in [100, 300, 599, 600, 601, 700] {
+            input := MainHotkeyInputState()
+            input.KeyDown(2000, true)
+            first := input.Take()
+            ; Deliberately do not use the simulated dispatch/completion tick
+            ; as the event time; the native probe exercises that adapter.
+            input.KeyUp()
+            input.KeyDown(2000 + interval, true)
+            next := input.Take()
+            AssertSelfTest(IsObject(next)
+                && next.Kind = (interval <= 600 ? "Text" : "Single")
+                && input.IsCurrent(first) = (interval > 600),
+                "慢激活 " blockedMs " ms；输入间隔 " interval " ms")
+        }
+    }
+    input := MainHotkeyInputState()
+    input.KeyDown(1000, true)
+    first := input.Take()
+    input.KeyDown(1100, true)
+    input.KeyDown(1500, true)
+    AssertSelfTest(!IsObject(input.Take()) && input.IsCurrent(first),
+        "未释放时重复按下不产生第二动作")
+    input.KeyUp()
+    input.KeyDown(1599, true)
+    text := input.Take()
+    input.KeyUp()
+    input.KeyDown(1600, true)
+    third := input.Take()
+    AssertSelfTest(IsObject(text) && text.Kind = "Text"
+        && IsObject(third) && third.Kind = "Single"
+        && input.IsCurrent(text) && !input.IsCurrent(first),
+        "已消费双按后的第三次按下开始独立手势")
+
+    input := MainHotkeyInputState()
+    input.KeyDown(1000, false)
+    first := input.Take()
+    input.KeyUp()
+    input.KeyDown(1500, false)
+    AssertSelfTest(!IsObject(input.Take()) && input.IsCurrent(first),
+        "关闭或无效默认文本区时双按只执行一次单按")
+    input.KeyUp()
+    input.KeyDown(1550, false)
+    AssertSelfTest(input.Take().Kind = "Single",
+        "无效默认文本区也消费第二边沿")
+
+    input := MainHotkeyInputState()
+    input.KeyDown(1000, true)
+    first := input.Take()
+    input.KeyUp()
+    input.KeyDown(1200, true)
+    input.Reset(1300)
+    AssertSelfTest(!input.IsCurrent(first) && !IsObject(input.Take()),
+        "取消清除已经排队的动作")
+    input.KeyUp()
+    input.KeyDown(1250, true)
+    AssertSelfTest(!IsObject(input.Take()), "取消前的迟到输入不执行动作")
+    input.KeyUp()
+    input.KeyDown(1400, true)
+    AssertSelfTest(input.Take().Kind = "Single", "取消后重新开始手势")
+
+    input := MainHotkeyInputState()
+    input.KeyDown(1000, true)
+    input.KeyUp()
+    input.KeyDown(1200, true)
+    AssertSelfTest(input.Take().Kind = "Text" && !IsObject(input.Take()),
+        "尚未执行的单按被同一手势的文本动作取代")
+    input.KeyUp()
+    input.KeyDown(1400, true)
+    input.Reset(1500)
+    input.KeyDown(1600, true)
+    AssertSelfTest(!IsObject(input.Take()), "取消不虚构物理释放")
+    input.KeyUp()
+    input.SuspendDepth := 1
+    input.KeyDown(1700, true)
+    input.KeyUp()
+    input.SuspendDepth := 0
+    input.Reset(1800)
+    AssertSelfTest(!IsObject(input.Take()), "设置重载期间的输入不遗留")
+    input.KeyDown(1900, true)
+    AssertSelfTest(input.Take().Kind = "Single", "设置重载后恢复单按")
+
+    input := MainHotkeyInputState()
+    input.KeyDown(0xFFFFFF00, true)
+    first := input.Take()
+    input.KeyUp()
+    input.KeyDown(0x100000158, true)
+    AssertSelfTest(input.Take().Kind = "Text"
+        && !input.IsCurrent(first), "系统消息时间跨 32 位回绕")
+
+    AssertSelfTest(MainHotkeyUnwrapMessageTick(0xFFFFFFF0, 0x100000010)
+        = 0xFFFFFFF0 && MainHotkeyUnwrapMessageTick(0x10, 0xFFFFFFF0)
+        = 0x100000010, "消息时钟跨回绕的最近 64 位时间")
+    AssertSelfTest(MainHotkeyUnwrapMessageTick(1016, 1000) = 1016,
+        "消息时钟略超前不能回退约 49.7 天")
+
+    ; A hold has its own explicit threshold; repeats are never needed.
+    for duration in [100, 300, 500, 599, 600, 601, 900, 1500] {
+        input := MainHotkeyInputState()
+        first := input.KeyDown(1000, true)
+        AssertSelfTest(input.Take().Kind = "Single",
+            "长按前仍立即提供单按反馈")
+        AssertSelfTest(!IsObject(input.KeyDown(1050, true)),
+            "长按重复按下不产生第二边沿")
+        action := input.KeyUp(1000 + duration, true)
+        if duration < MainHotkeyHoldThreshold() {
+            AssertSelfTest(!IsObject(action) && input.IsCurrent(first),
+                "短按释放 " duration " ms 不触发长按")
+        } else {
+            AssertSelfTest(IsObject(action) && action.Kind = "Text"
+                && action.Source = "Hold" && !input.IsCurrent(first)
+                && action.Tick = 1000 + MainHotkeyHoldThreshold(),
+                "达到长按阈值后释放补偿 " duration " ms")
+            AssertSelfTest(input.Take().Kind = "Text"
+                && !IsObject(input.Take()), "长按只执行一次文本动作")
+        }
+    }
+    ; The timer can promote a continuous press before release.
+    input := MainHotkeyInputState()
+    first := input.KeyDown(1000, true)
+    input.Take()
+    AssertSelfTest(!IsObject(input.HoldDue(first, 1599, true)),
+        "长按阈值之前不触发")
+    held := input.HoldDue(first, 1600, true)
+    AssertSelfTest(IsObject(held) && held.Kind = "Text"
+        && held.Source = "Hold" && !input.IsCurrent(first)
+        && input.Take().Kind = "Text", "持续按满 600 ms 立即切到文本区")
+    AssertSelfTest(!IsObject(input.HoldDue(first, 1700, true))
+        && !IsObject(input.KeyDown(1800, true))
+        && !IsObject(input.KeyUp(2000, true))
+        && !IsObject(input.Take()), "长按触发后继续按住或释放不重复动作")
+    input.KeyDown(2010, true)
+    AssertSelfTest(input.Take().Kind = "Single",
+        "长按消费第一边沿，释放后开始新手势")
+
+    ; Test the entire middle region including explicit release durations.
+    ; A stale timer from the first press cannot turn a released key into Hold.
+    for interval in [100, 150, 200, 250, 300, 350, 400, 450,
+        500, 550, 575, 599, 600, 601, 650, 700] {
+        input := MainHotkeyInputState()
+        first := input.KeyDown(1000, true)
+        input.Take()
+        input.KeyUp(1050, true)
+        next := input.KeyDown(1000 + interval, true)
+        AssertSelfTest(IsObject(next)
+            && next.Kind = (interval <= 600 ? "Text" : "Single"),
+            "真实释放后的连续双按区间 " interval " ms")
+        AssertSelfTest(!IsObject(input.HoldDue(first, 1800, true)),
+            "已释放的旧按下计时器不得触发")
+        if interval <= 600 {
+            AssertSelfTest(!IsObject(input.KeyUp(1800, true)),
+                "双按第二下即使持续按住也不产生第三动作")
+        }
+    }
+    input := MainHotkeyInputState()
+    first := input.KeyDown(1000, false)
+    input.Take()
+    AssertSelfTest(!IsObject(input.HoldDue(first, 1600, false))
+        && !IsObject(input.KeyUp(1800, false))
+        && input.IsCurrent(first) && !IsObject(input.Take()),
+        "默认文本区关闭或无效时长按仅保留一次单按")
+
+    input := MainHotkeyInputState()
+    first := input.KeyDown(1000, true)
+    input.Take()
+    input.Reset(1200)
+    AssertSelfTest(!IsObject(input.HoldDue(first, 1600, true))
+        && !IsObject(input.KeyUp(1800, true))
+        && !IsObject(input.Take()), "手动取消后长按不得复活")
+    input.KeyDown(2000, true)
+    AssertSelfTest(input.Take().Kind = "Single", "取消后真实释放可开始新手势")
+
+    input := MainHotkeyInputState()
+    first := input.KeyDown(1000, true)
+    input.Take()
+    input.KeyUp(1100, true)
+    AssertSelfTest(!IsObject(input.KeyDown(1050, true))
+        && !input.Held && input.IsCurrent(first),
+        "早于最近释放的过期时间不得变成隐藏动作")
+    second := input.KeyDown(1300, true)
+    AssertSelfTest(second.Kind = "Text" && !IsObject(input.KeyUp(1100, true))
+        && input.Held, "过期释放不得提前结束新按下")
+    input.KeyUp(1400, true)
+
+    ; Background result ingestion must not get the UI thread while an
+    ; accepted action is waiting, or while a second short press may arrive.
+    input := MainHotkeyInputState()
+    AssertSelfTest(!input.NeedsForegroundPriority(1000), "空闲允许后台轮询")
+    first := input.KeyDown(1000, true)
+    AssertSelfTest(input.NeedsForegroundPriority(1000)
+        && input.NeedsForegroundPriority(1800), "未执行动作优先于后台轮询")
+    input.Take()
+    input.KeyUp(1050, true)
+    AssertSelfTest(input.NeedsForegroundPriority(1599)
+        && input.NeedsForegroundPriority(1600)
+        && !input.NeedsForegroundPriority(1601),
+        "双按窗口含600ms边界，结束后后台轮询恢复")
+    second := input.KeyDown(1500, true)
+    AssertSelfTest(second.Kind = "Text"
+        && input.NeedsForegroundPriority(1500), "Text排队期间保持前台优先")
+    input.Take()
+    AssertSelfTest(!input.NeedsForegroundPriority(1501),
+        "双按消费后不再固定延后轮询")
+    input.KeyUp(1550, true)
+    input.KeyDown(2000, true)
+    input.Reset(2100)
+    AssertSelfTest(!input.NeedsForegroundPriority(2100),
+        "取消后立即恢复后台轮询")
+
+    ; A stale show completion must not enter settings reload or erase a
+    ; more recent gesture. Use the real guard, but never the real config.
+    savedInput := MainHotkeyInput
+    savedGeneration := PanelShowFinishGeneration
+    savedVisible := PanelVisible
+    try {
+        MainHotkeyInput := MainHotkeyInputState()
+        PanelShowFinishGeneration := 100
+        PanelVisible := true
+        first := MainHotkeyInput.KeyDown(1000, true)
+        AssertSelfTest(!LoadSettingsGuarded(99)
+            && MainHotkeyInput.IsCurrent(first)
+            && MainHotkeyInput.Take().Kind = "Single",
+            "旧的显示完成任务不能取消较新的快捷键手势")
+        MainHotkeyInput.KeyUp(1050, true)
+        AssertSelfTest(MainHotkeyInput.KeyDown(1400, true).Kind = "Text",
+            "旧任务失效后，中速第二按仍属于原双按")
+    } finally {
+        MainHotkeyInput := savedInput
+        PanelShowFinishGeneration := savedGeneration
+        PanelVisible := savedVisible
+    }
+
+    ; External action plans are observable show/hide/target outcomes.
+    workspaces := [
+        {Id: "files-a", Type: "Files", Valid: true},
+        {Id: "files-b", Type: "Files", Valid: true},
+        {Id: "text-a", Type: "Text", Valid: true},
+        {Id: "text-b", Type: "Text", Valid: true}]
+    for visible in [false, true] {
+        for mode in ["LastWorkspace", "DefaultWorkspace"] {
+            plan := ResolveMainHotkeyAction("Single", visible,
+                "files-b", "files-b", mode, "text-a", workspaces)
+            AssertSelfTest(visible ? plan.Kind = "Hide"
+                : plan.Kind = "Show" && plan.WorkspaceId =
+                    (mode = "LastWorkspace" ? "files-b" : "files-a"),
+                "文件工作区单按保留原隐藏和唤出模式")
+            for active in ["text-a", "text-b"] {
+                plan := ResolveMainHotkeyAction("Single", visible,
+                    active, "files-b", mode, "text-a", workspaces)
+                AssertSelfTest(visible ? plan.Kind = "Hide"
+                    : plan.Kind = "Show" && plan.WorkspaceId = "files-b",
+                    "可见文本区单按隐藏；隐藏文本区单按回到最近文件区")
+            }
+            for active in ["files-a", "files-b", "text-a", "text-b"] {
+                plan := ResolveMainHotkeyAction("Text", visible,
+                    active, "files-b", mode, "TEXT-A", workspaces)
+                AssertSelfTest(plan.Kind = "Show"
+                    && plan.WorkspaceId = "text-a",
+                    "双按始终显示有效默认文本区（稳定 ID）")
+            }
+        }
+    }
+    LastFileWorkspaceId := "files-a"
+    AssertSelfTest(!RememberSuccessfulFileWorkspace(workspaces[2], false)
+        && LastFileWorkspaceId = "files-a",
+        "失败激活不能覆盖最近成功的文件区")
+    AssertSelfTest(RememberSuccessfulFileWorkspace(workspaces[2], true)
+        && LastFileWorkspaceId = "files-b",
+        "成功激活文件区更新记忆")
+    AssertSelfTest(!RememberSuccessfulFileWorkspace(workspaces[3], true)
+        && !RememberSuccessfulFileWorkspace(workspaces[4], true)
+        && LastFileWorkspaceId = "files-b",
+        "连续进入文本区不改变文件区记忆")
+    ; The remembered Files target is not confused with names or order.
+    reordered := [workspaces[3], workspaces[2], workspaces[1], workspaces[4]]
+    plan := ResolveMainHotkeyAction("Single", false, "text-a",
+        "FILES-A", "DefaultWorkspace", "text-b", reordered)
+    AssertSelfTest(plan.WorkspaceId = "files-a", "改序后按稳定 ID 返回")
+    plan := ResolveMainHotkeyAction("Single", false, "text-a",
+        "deleted", "LastWorkspace", "text-b", reordered)
+    AssertSelfTest(plan.WorkspaceId = "files-b",
+        "最近 ID 删除且默认首项为文本区时选择首个有效文件区")
+    workspaces[2].Type := "Text"
+    plan := ResolveMainHotkeyAction("Single", false, "text-a",
+        "files-b", "LastWorkspace", "text-a", workspaces)
+    AssertSelfTest(plan.WorkspaceId = "files-a", "最近文件区改类型后回退")
+    workspaces[1].Valid := false
+    AssertSelfTest(!RememberSuccessfulFileWorkspace(workspaces[1], true)
+        && LastFileWorkspaceId = "files-b",
+        "无效文件区不覆盖最近成功记录")
+    plan := ResolveMainHotkeyAction("Single", false, "text-a",
+        "deleted", "LastWorkspace", "text-a", workspaces)
+    AssertSelfTest(plan.Kind = "Notice", "没有有效文件区时只安全提示")
+    plan := ResolveMainHotkeyAction("Single", true, "text-a",
+        "deleted", "LastWorkspace", "", workspaces)
+    AssertSelfTest(plan.Kind = "Hide",
+        "即使没有有效文件区或默认文本区，可见面板仍可单按隐藏")
+    AssertSelfTest(ResolveMainHotkeyTextId("", workspaces) = ""
+        && ResolveMainHotkeyTextId("deleted", workspaces) = ""
+        && ResolveMainHotkeyTextId("files-a", workspaces) = "",
+        "关闭、删除或改类型的文本目标无效")
+    workspaces[3].Valid := false
+    AssertSelfTest(ResolveMainHotkeyTextId("text-a", workspaces) = "",
+        "无效配置的文本目标不能跳转")
 }
 
 RunCacheMaintenanceSelfTests() {

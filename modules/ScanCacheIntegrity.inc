@@ -20,6 +20,8 @@ PopulatePanel() {
     global PanelRenderInProgress, PanelRenderPending, PanelRenderGeneration
     global CurrentScanComplete, CurrentScanRevision
     global PanelRenderedScanRevision, PanelRenderedScanComplete
+    traceToken := MainHotkeyTraceBegin("populate")
+    try {
     renderStartedTick := A_TickCount
 
     ; Publish the ListView and all row metadata as one transaction. A timer
@@ -345,6 +347,7 @@ PopulatePanel() {
             SetTimer(PopulatePanel, -1)
     }
     return true
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 RestoreStableScanViewState(restore) {
@@ -592,6 +595,8 @@ EnhanceNextThumbnail() {
     global ThumbnailEnhanceQueue, ThumbnailEnhanceGeneration
     global ItemPaths, FileView, ThumbnailImageList, ThumbnailImageListEdge
     global ThumbnailNativePreviewJob, ActiveWorkspaceId
+    traceToken := MainHotkeyTraceBegin("thumbnail-enhance")
+    try {
     if !ThumbnailEnhanceQueue.Length || IsObject(ThumbnailNativePreviewJob)
         return
     ; Starting a process is the only non-constant part left on the UI side.
@@ -624,6 +629,7 @@ EnhanceNextThumbnail() {
     }
     if ThumbnailEnhanceQueue.Length
         SetTimer(EnhanceNextThumbnail, -15)
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 ThumbnailBackgroundStartAllowed() {
@@ -1314,6 +1320,12 @@ PollThumbnailCacheWorker() {
     global ActiveWorkspaceId, FileView, ItemPaths
     global ThumbnailEnhanceGeneration, ThumbnailEnhanceQueue
     global ThumbnailIconCache, PanelVisible, ThumbnailCacheImportQueue
+    if MainHotkeyBackgroundPollDeferred() {
+        MainHotkeyTraceMark("poll-deferred", "thumbnail-worker-poll")
+        return
+    }
+    traceToken := MainHotkeyTraceBegin("thumbnail-worker-poll")
+    try {
     if !IsObject(ThumbnailCacheWorkerJob) {
         SetTimer(PollThumbnailCacheWorker, 0)
         return
@@ -1343,6 +1355,7 @@ PollThumbnailCacheWorker() {
         SetTimer(ImportNextWarmedThumbnail, -1)
     if !PanelVisible && ThumbnailEnhanceQueue.Length
         SetTimer(EnhanceNextThumbnail, -15)
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 ImportNextWarmedThumbnail() {
@@ -1350,6 +1363,8 @@ ImportNextWarmedThumbnail() {
     global ActiveWorkspaceId, FileView, ItemPaths
     global ThumbnailEnhanceGeneration, ThumbnailIconCache
     global PanelVisible
+    traceToken := MainHotkeyTraceBegin("thumbnail-import")
+    try {
     if PanelVisible || !ThumbnailCacheImportQueue.Length
         return
     ; Import exactly one cached bitmap per timer turn. Even cache-only Shell
@@ -1377,6 +1392,7 @@ ImportNextWarmedThumbnail() {
     }
     if ThumbnailCacheImportQueue.Length
         SetTimer(ImportNextWarmedThumbnail, -15)
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 CleanupThumbnailCacheWorker() {
@@ -2416,6 +2432,8 @@ LoadDiskScanCache() {
     global CacheFilePath, CurrentConfigFingerprint, CurrentScanResult, ScanResultLoaded
     global ActiveWorkspaceId, CacheDir
     global CurrentScanComplete, CurrentScanRevision, LastValidFolderSettings
+    traceToken := MainHotkeyTraceBegin("disk-cache-read")
+    try {
     indexed := RuntimeIndexLoadSnapshot(ActiveWorkspaceId,
         CurrentConfigFingerprint)
     if IsObject(indexed) {
@@ -2448,6 +2466,7 @@ LoadDiskScanCache() {
     if candidatePath != CacheFilePath && CurrentScanComplete
         WriteCurrentScanCache()
     return true
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 WorkspaceCacheFilePath(workspaceId) {
@@ -2727,6 +2746,8 @@ StartBackgroundScan(sourceKeys := 0, reason := "auto", includeRecent := -1) {
     global WorkerPendingScanResult, WorkerPendingHiddenBySource
     global WorkerStartedWithComplete, WorkerMainChanged
     global InactiveScanJob
+    traceToken := MainHotkeyTraceBegin("scan-start")
+    try {
     if includeRecent = -1
         includeRecent := ShowRecentSidebar
     if ShouldDeferVisibleBackgroundScan(reason)
@@ -2816,6 +2837,7 @@ StartBackgroundScan(sourceKeys := 0, reason := "auto", includeRecent := -1) {
     token := ++WorkerStatusToken
     SetTimer(() => ShowWorkerBusyStatus(token), -180)
     SetTimer(PollWorkerResult, 75)
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 ShowWorkerBusyStatus(token) {
@@ -2874,6 +2896,12 @@ PollWorkerResult() {
     global LastValidFolderSettings
     global PendingFileOperationRefresh, Panel, PanelVisible, ActiveWorkspaceId
     global SourceWatcherRecentDirty, SourceWatcherRecentGeneration
+    if MainHotkeyBackgroundPollDeferred() {
+        MainHotkeyTraceMark("poll-deferred", "worker-poll")
+        return
+    }
+    traceToken := MainHotkeyTraceBegin("worker-poll")
+    try {
     appliedSource := false
     appliedRecent := false
     if !WorkerRunning {
@@ -3001,6 +3029,7 @@ PollWorkerResult() {
             try ProcessClose(WorkerPid)
         RecoverFailedWorker("扫描超时")
     }
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 RecoverFailedWorker(reason) {
@@ -3133,6 +3162,8 @@ QueueCurrentScanCacheWrite() {
 FlushPendingScanCacheWrite(force := false) {
     global ScanCacheWritePending, PanelVisible
     global CurrentScanResult, ActiveWorkspaceId, CurrentConfigFingerprint
+    traceToken := MainHotkeyTraceBegin("scan-cache-flush")
+    try {
     SetTimer(FlushPendingScanCacheWrite, 0)
     if !ScanCacheWritePending
         return
@@ -3141,6 +3172,7 @@ FlushPendingScanCacheWrite(force := false) {
         return QueueDeferredWorkspaceSnapshotWrite(CurrentScanResult,
             ActiveWorkspaceId, CurrentConfigFingerprint)
     WriteCurrentScanCache()
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 MergeInactiveScanQueueTokens(workspaceKey, tokens) {
@@ -3232,6 +3264,8 @@ StartNextInactiveWorkspaceScan() {
     global ActiveWorkspaceId, CurrentConfigFingerprint
     global InactiveRecentPending, SourceWatcherRecentGeneration
     global WorkerRunning, PanelVisible
+    traceToken := MainHotkeyTraceBegin("inactive-scan-start")
+    try {
     if PanelVisible || IsObject(InactiveScanJob) || WorkerRunning
         || !CacheWritable
         return
@@ -3312,11 +3346,18 @@ StartNextInactiveWorkspaceScan() {
         }
         return
     }
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 PollInactiveWorkspaceScan() {
     global InactiveScanJob, InactiveScanQueue
     global SourceWatcherRecentDirty, SourceWatcherRecentGeneration
+    if MainHotkeyBackgroundPollDeferred() {
+        MainHotkeyTraceMark("poll-deferred", "inactive-worker-poll")
+        return
+    }
+    traceToken := MainHotkeyTraceBegin("inactive-worker-poll")
+    try {
     if !IsObject(InactiveScanJob) {
         SetTimer(PollInactiveWorkspaceScan, 0)
         return
@@ -3401,6 +3442,7 @@ PollInactiveWorkspaceScan() {
         RequeueInactiveWorkspaceJob(job)
         FinishInactiveWorkspaceScan()
     }
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 BuildWorkspaceScanSkeleton(workspaceId, fingerprint) {
@@ -3446,12 +3488,15 @@ RequeueInactiveWorkspaceJob(job) {
 
 CancelInactiveWorkspaceScan(startNext := true) {
     global InactiveScanJob, InactiveScanQueue
+    traceToken := MainHotkeyTraceBegin("inactive-scan-cancel")
+    try {
     if !IsObject(InactiveScanJob)
         return
     RequeueInactiveWorkspaceJob(InactiveScanJob)
     if InactiveScanJob.Pid && ProcessExist(InactiveScanJob.Pid)
         try ProcessClose(InactiveScanJob.Pid)
     FinishInactiveWorkspaceScan(startNext)
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 RememberWorkspaceSnapshot(result, workspaceId, fingerprint) {
@@ -3476,6 +3521,8 @@ FinishWorker(startPending := true) {
     global WorkerFingerprint, WorkerStartedTick
     global WorkerPendingScanResult, WorkerPendingHiddenBySource
     global WorkerStartedWithComplete, WorkerMainChanged
+    traceToken := MainHotkeyTraceBegin("worker-finish")
+    try {
     SetTimer(PollWorkerResult, 0)
     ++WorkerStatusToken
     try FileDelete(WorkerRequestPath)
@@ -3501,6 +3548,7 @@ FinishWorker(startPending := true) {
     }
     if !pendingStarted
         StartNextInactiveWorkspaceScan()
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 StartPendingRefresh() {

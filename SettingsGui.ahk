@@ -572,12 +572,12 @@ BuildGeneralSettingsPage(c, tabs) {
     g.AddText("x615 yp+4 w86", "默认文本区：")
     c.DoubleHotkeyWorkspace := AddUiDropDownList(
         g, "x700 yp-4 w280", ["关闭"])
-    g.AddText("x220 y231 w150", "单击唤出目标：")
+    g.AddText("x220 y231 w150", "单按唤出目标：")
     c.MainHotkeyWorkspaceMode := AddUiDropDownList(g,
         "x375 yp-4 w300 Choose1",
-        ["打开上次关闭时工作区", "总是打开默认工作区"])
-    g.AddText("x695 yp+4 w285 h18 c555555",
-        "快速双击进入默认文本区；显示时只关闭。")
+        ["打开当前文件工作区", "打开默认文件工作区"])
+    g.AddText("x695 yp-4 w285 h34 c555555",
+        "可见时单按隐藏；隐藏文本区返回最近文件区。`n双按≤600 ms / 长按≥600 ms：默认文本区。")
 
     g.AddGroupBox("x200 y279 w818 h104", "窗口 · 应用于所有工作区")
     g.AddText("x220 y310 w150", "窗口显示方式：")
@@ -4259,6 +4259,7 @@ SaveSettingsDraftCore(c, closeAfter) {
                 LoadSettings()
                 ApplyWindowMode()
                 InstallHotkey(ConfiguredHotkey)
+                InstallWorkspaceHotkeys()
                 BuildTrayMenu()
             }
         }
@@ -4277,11 +4278,18 @@ SaveSettingsDraftCore(c, closeAfter) {
 }
 
 CanRegisterSettingsHotkey(candidate, current) {
+    global ActiveWorkspaceHotkeys
     candidate := Trim(candidate)
     if candidate = ""
         return false
     if StrLower(candidate) = StrLower(current)
         return true
+    ; Draft validation already rejects duplicates. An existing workspace
+    ; binding proves availability without replacing its live callback.
+    for activeHotkey, _ in ActiveWorkspaceHotkeys {
+        if StrLower(activeHotkey) = StrLower(candidate)
+            return true
+    }
     try {
         Hotkey(candidate, SettingsHotkeyProbe, "On")
         Hotkey(candidate, "Off")
@@ -4293,9 +4301,11 @@ CanRegisterSettingsHotkey(candidate, current) {
 }
 
 CanRegisterWorkspaceHotkey(candidate, workspaceId) {
-    global ActiveWorkspaceHotkeys
+    global ActiveWorkspaceHotkeys, ActiveHotkey
     candidate := Trim(candidate)
     if candidate = ""
+        return true
+    if StrLower(candidate) = StrLower(ActiveHotkey)
         return true
     for activeHotkey, activeWorkspaceId in ActiveWorkspaceHotkeys {
         if StrLower(activeHotkey) = StrLower(candidate)
@@ -4346,7 +4356,7 @@ WriteSettingsDraft(draft, tempPath) {
     doc.SetValue("General", "LastFileWorkspaceId",
         ResolveFileWorkspaceId(
             g.LastFileWorkspaceId, draft.Workspaces,
-            draft.CurrentWorkspaceId), 1)
+            ResolveDefaultWorkspaceId(draft.Workspaces)), 1)
     doc.SetValue("General", "WindowMode", g.WindowMode, 1)
     doc.SetValue("General", "EscapeHidesPanel",
         g.EscapeHidesPanel ? "1" : "0", 1)

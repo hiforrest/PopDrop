@@ -346,6 +346,8 @@ PreviewCancelDocumentDisplay() {
 PreviewBeginPanelSession() {
     global PreviewPanelSession, PreviewGeneration, PreviewSession
     global PreviewCacheActive, PreviewSessionDisabled, PreviewRestartTicks
+    traceToken := MainHotkeyTraceBegin("preview-show-session")
+    try {
     ; Showing the panel is an explicit retry boundary for the preview helper.
     ; Per-file negative cache still prevents one bad file from crash-looping.
     PreviewSessionDisabled := false
@@ -356,11 +358,24 @@ PreviewBeginPanelSession() {
     PreviewSession.Side := ""
     PreviewCacheActive := false
     SetTimer(PreviewBeginCachePass, 0)
+    SetTimer(PreviewWriteScheduledCacheStatus, 0)
     if PreviewSession.CacheCommand {
         cacheRequestId := PreviewSession.RequestId
         SetTimer(PreviewCancelCacheHard.Bind(cacheRequestId), -300)
     }
     PreviewHide("show", true)
+    } finally MainHotkeyTraceEnd(traceToken)
+}
+
+PreviewWriteScheduledCacheStatus() {
+    global PanelVisible, PreviewCacheActive, MainHotkeyActionRunning
+    if PanelVisible || PreviewCacheActive
+        return
+    if MainHotkeyActionRunning {
+        SetTimer(PreviewWriteScheduledCacheStatus, -750)
+        return
+    }
+    PreviewWriteCacheStatus("Scheduled")
 }
 
 PreviewPanelHidden() {
@@ -368,13 +383,17 @@ PreviewPanelHidden() {
     global PreviewCacheCompletedThisHiddenSession
     global PreviewCacheSucceededThisHiddenSession
     global PreviewCacheFailedThisHiddenSession
+    traceToken := MainHotkeyTraceBegin("preview-hide-session")
+    try {
     PreviewHide("panel-hidden", true)
     PreviewCacheCompletedThisHiddenSession := 0
     PreviewCacheSucceededThisHiddenSession := 0
     PreviewCacheFailedThisHiddenSession := 0
-    PreviewWriteCacheStatus("Scheduled")
+    ; Status is diagnostic metadata, not part of the hide transaction.
+    SetTimer(PreviewWriteScheduledCacheStatus, -750)
     SetTimer(PreviewBeginCachePass,
         -(PreviewCacheStartAfterHiddenSeconds * 1000))
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 PreviewInvalidateList(reason := "") {
@@ -738,6 +757,8 @@ PanelExitMoveSize(wParam, lParam, msg, hwnd) {
 PreviewHide(reason := "", invalidate := false) {
     global PreviewSession, PreviewGeneration
     global PreviewDocumentLongStatusMs
+    traceToken := MainHotkeyTraceBegin("preview-hide")
+    try {
     wasDirectDocument := PreviewSession.State = "Loading"
         && PreviewIsSupportedDocumentPath(PreviewSession.Path)
     wasDocumentGeneration := PreviewSession.DocumentGeneration
@@ -766,6 +787,7 @@ PreviewHide(reason := "", invalidate := false) {
     PreviewSession.DocumentGeneration := keepDocumentGeneration
     PreviewSession.StatusKind := ""
     PreviewHideWindowOnly()
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 ResolvePreviewHelper() {
@@ -1991,6 +2013,7 @@ PreviewBeginCachePass() {
     global PreviewCacheActive
     if PanelVisible || !PreviewEnabled || !PreviewCacheEnabled
         return
+    SetTimer(PreviewWriteScheduledCacheStatus, 0)
     ; The helper already runs at IDLE priority and serializes its work. Do not
     ; let a long scan/transfer keep an entire hidden session cache-free.
     PreviewCacheActive := true
@@ -2055,6 +2078,8 @@ PreviewWriteCacheStatus(stage, path := "") {
     global PreviewCacheCompletedThisHiddenSession
     global PreviewCacheSucceededThisHiddenSession
     global PreviewCacheFailedThisHiddenSession
+    traceToken := MainHotkeyTraceBegin("preview-status-write")
+    try {
     try {
         root := CacheDir "\preview-cache-v1"
         if !DirExist(root)
@@ -2074,6 +2099,7 @@ PreviewWriteCacheStatus(stage, path := "") {
         if path != ""
             IniWrite(path, statusPath, "Cache", "LastPath")
     }
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 PreviewCancelCacheHard(requestId) {

@@ -6,6 +6,7 @@ Cleanup(*) {
     global FileOperationSinkCallbacks, DropTargetCallbacks
     global OpenAppActionSerialTasks
     global SourceRemovalDialog
+    MainHotkeyTraceFlush()
     StopAutoHideWatchdog()
     CancelAutoHideCheck()
     SetTimer(WorkspaceHotkeyReleasePoll, 0)
