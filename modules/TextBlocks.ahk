@@ -913,29 +913,37 @@ SetTextSourcePinned(items, shouldPin, *) {
 }
 
 ReorderTextSourcePinnedPath(sourceId, sourcePath, targetPath, placeAfter) {
-    global TextSourcePinnedPaths
+    global TextSourcePinnedPaths, WorkspaceFileViewStates
     key := StrLower(sourceId)
     if !TextSourcePinnedPaths.Has(key)
         return false
-    paths := TextSourcePinnedPaths[key]
-    sourceIndex := FindPathIndex(paths, sourcePath)
-    targetIndex := FindPathIndex(paths, targetPath)
-    if !sourceIndex || !targetIndex || sourceIndex = targetIndex
+    order := BuildReorderedPaths(TextSourcePinnedPaths[key], sourcePath,
+        targetPath, placeAfter)
+    if !IsObject(order)
         return false
-    original := paths.Clone()
-    moved := paths.RemoveAt(sourceIndex)
-    targetIndex := FindPathIndex(paths, targetPath)
-    insertIndex := targetIndex + (placeAfter ? 1 : 0)
-    paths.InsertAt(insertIndex, moved)
-    if PathArraysEqual(original, paths)
-        return false
-    try SaveTextSourcePinnedState()
-    catch {
-        TextSourcePinnedPaths[key] := original
-        throw
+    allowLocal := CanUseInternalReorderLocalView()
+    QueueInternalReorderSave("text", sourceId, "", order)
+    TextSourcePinnedPaths[key] := order
+    ; The source pin list is shared by source ID. Retained inactive frames
+    ; displaying that source must not be presented with the previous order.
+    for _, state in WorkspaceFileViewStates {
+        for _, target in state.GroupDropTargets {
+            if target.Type = "TextSource" && StrLower(target.SourceId) = key {
+                state.RenderSignature := ""
+                break
+            }
+        }
     }
-    PopulatePanel()
+    RenderInternalReorder("text", sourceId, order, allowLocal)
     return true
+}
+
+WriteTextSourceReorderConfig(sourceId, order, tempPath) {
+    global CONFIG_VERSION
+    doc := OpenPopDropConfig(tempPath)
+    WritePinnedPathsToDocument(doc, "TextSourcePinned:" sourceId, order, 3)
+    doc.SetValue("General", "ConfigVersion", CONFIG_VERSION, 1)
+    doc.Save()
 }
 
 FindTextSourceRoot(sourceId) {

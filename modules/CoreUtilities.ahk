@@ -133,7 +133,7 @@ WriteInitialTransferFavoritesConfig(favorites, tempPath) {
     doc.Save()
 }
 
-AtomicConfigEdit(editor) {
+AtomicConfigEdit(editor, expectedBaseline := unset, committedCopy := "") {
     global ConfigPath, ConfigEditInProgress, ConfigEditSerial
     global LoadedConfigStamp
     previousCritical := A_IsCritical
@@ -141,6 +141,12 @@ AtomicConfigEdit(editor) {
     if ConfigEditInProgress {
         Critical(previousCritical)
         throw Error("配置写入事务正在进行，不能重复进入。")
+    }
+    ; Only the reorder worker has an expected baseline. Normal writers
+    ; must not start until earlier optimistic orders are durably confirmed.
+    if !IsSet(expectedBaseline) && !FlushInternalReorderSaves() {
+        Critical(previousCritical)
+        throw Error("存在未确认的排序保存，请在状态栏重试或放弃后再操作。")
     }
     ConfigEditInProgress := true
     ConfigEditSerial += 1
@@ -153,6 +159,9 @@ AtomicConfigEdit(editor) {
         try {
             configExisted := FileExist(ConfigPath) != ""
             baseline := configExisted ? FileRead(ConfigPath, "RAW") : 0
+            if IsSet(expectedBaseline)
+                && (!configExisted || !BuffersEqual(expectedBaseline, baseline))
+                throw Error("配置已被其他程序修改；未覆盖外部配置。")
             if configExisted
                 FileCopy(ConfigPath, tempPath, 1)
             else
@@ -168,6 +177,8 @@ AtomicConfigEdit(editor) {
         try {
             verified := OpenPopDropConfig(tempPath)
             verified.Save()
+            if committedCopy != ""
+                FileCopy(tempPath, committedCopy, 1)
         } finally MainHotkeyTraceEnd(phase)
         ; Do not silently overwrite a manual edit or another writer that
         ; completed after this transaction copied its baseline.

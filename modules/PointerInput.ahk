@@ -20,6 +20,7 @@ FileViewLeftButtonDown(wParam, lParam, msg, hwnd) {
         pathMap := RecentItemPaths
     else
         return
+    CancelInternalReorder()
     x := SignedMouseCoordinate(lParam & 0xFFFF)
     y := SignedMouseCoordinate((lParam >> 16) & 0xFFFF)
     ; ListView has no LVN_GROUPHEADERCLICK notification. Resolve the native
@@ -187,7 +188,8 @@ FileViewMouseMove(wParam, lParam, msg, hwnd) {
     y := SignedMouseCoordinate((lParam >> 16) & 0xFFFF)
     thresholdX := DllCall("user32\GetSystemMetrics", "int", 68, "int") ; SM_CXDRAG
     thresholdY := DllCall("user32\GetSystemMetrics", "int", 69, "int") ; SM_CYDRAG
-    if Abs(x - DragStartX) < thresholdX && Abs(y - DragStartY) < thresholdY
+    if !InternalReorderActive()
+        && Abs(x - DragStartX) < thresholdX && Abs(y - DragStartY) < thresholdY
         return
 
     ; 在整个固定项原生分组矩形内保持排序态。只要求命中某个图块会让
@@ -209,14 +211,16 @@ FileViewMouseMove(wParam, lParam, msg, hwnd) {
             ManualSourceReorderActive := true
             PreviewSuppress("manual-source-reorder", false)
             DllCall("user32\SetCapture", "ptr", hwnd, "ptr")
+            SetTimer(PollInternalReorderFeedback, 30)
             StatusKind := "user"
             StatusText.Text := "在当前来源内拖到另一个项目可调整顺序。"
         }
+        UpdateInternalReorderFeedback(hwnd, x, y, reorderDropTarget)
         return
     }
     if ManualSourceReorderActive {
         ManualSourceReorderActive := false
-        DllCall("user32\ReleaseCapture")
+        ReleaseInternalReorderCapture(hwnd)
     }
     ManualSourceReorderPath := ""
     ManualSourceReorderSourceId := ""
@@ -229,14 +233,16 @@ FileViewMouseMove(wParam, lParam, msg, hwnd) {
             TextSourceReorderActive := true
             PreviewSuppress("text-source-reorder", false)
             DllCall("user32\SetCapture", "ptr", hwnd, "ptr")
+            SetTimer(PollInternalReorderFeedback, 30)
             StatusKind := "user"
             StatusText.Text := "在当前文件夹的置顶文本块内可调整顺序。"
         }
+        UpdateInternalReorderFeedback(hwnd, x, y, reorderDropTarget)
         return
     }
     if TextSourceReorderActive {
         TextSourceReorderActive := false
-        DllCall("user32\ReleaseCapture")
+        ReleaseInternalReorderCapture(hwnd)
     }
     TextSourceReorderPath := ""
     TextSourceReorderSourceId := ""
@@ -246,16 +252,18 @@ FileViewMouseMove(wParam, lParam, msg, hwnd) {
             PinnedReorderActive := true
             PreviewSuppress("pinned-reorder", false)
             DllCall("user32\SetCapture", "ptr", hwnd, "ptr")
+            SetTimer(PollInternalReorderFeedback, 30)
             StatusKind := "user"
             StatusText.Text := IsTextWorkspace()
                 ? "在固定项内可调整顺序；独立文本块拖到来源会移动，文件链接会复制。"
                 : "在固定项内拖到另一个项目可调整顺序；拖到来源可复制。"
         }
+        UpdateInternalReorderFeedback(hwnd, x, y, reorderDropTarget)
         return
     }
     if PinnedReorderActive {
         PinnedReorderActive := false
-        DllCall("user32\ReleaseCapture")
+        ReleaseInternalReorderCapture(hwnd)
     }
     PinnedReorderPath := ""
 
@@ -295,6 +303,7 @@ FileViewMouseMove(wParam, lParam, msg, hwnd) {
 
 FileViewLeftButtonUp(wParam, lParam, msg, hwnd) {
     global FileView, ItemPaths, PinnedReorderActive, PinnedReorderPath
+    global StatusText
     global TextSourceReorderActive, TextSourceReorderPath
     global TextSourceReorderSourceId
     global ManualSourceReorderActive, ManualSourceReorderPath
@@ -319,74 +328,62 @@ FileViewLeftButtonUp(wParam, lParam, msg, hwnd) {
         return
     }
 
-    isSourceReorder := TextSourceReorderActive
-    isManualReorder := ManualSourceReorderActive
-    PinnedReorderActive := false
-    TextSourceReorderActive := false
-    ManualSourceReorderActive := false
-    DllCall("user32\ReleaseCapture")
-    sourcePath := isSourceReorder ? TextSourceReorderPath
-        : isManualReorder ? ManualSourceReorderPath : PinnedReorderPath
-    sourceId := isSourceReorder ? TextSourceReorderSourceId
-        : isManualReorder ? ManualSourceReorderSourceId : ""
-    CancelFilePointerGesture()
-    PinnedReorderPath := ""
-    TextSourceReorderPath := ""
-    TextSourceReorderSourceId := ""
-    ManualSourceReorderPath := ""
-    ManualSourceReorderSourceId := ""
-    DragPaths := []
-    DragItemContexts := []
-    DragStarted := false
-    PreviewRecoverAfterInteraction()
-    StatusKind := "default"
-    SetBackgroundStatus(isManualReorder ? "手动顺序未更改"
-        : isSourceReorder ? "文件夹内置顶顺序未更改"
-        : "固定项顺序未更改", 1500)
-
-    if !IsObject(FileView) || hwnd != FileView.Hwnd
-        return
-
-    x := SignedMouseCoordinate(lParam & 0xFFFF)
-    y := SignedMouseCoordinate((lParam >> 16) & 0xFFFF)
-    targetRow := isManualReorder
-        ? HitTestManualSourceReorderRow(hwnd, x, y, sourceId)
-        : isSourceReorder
-        ? HitTestTextSourceReorderRow(hwnd, x, y, sourceId)
-        : HitTestPinnedReorderRow(hwnd, x, y)
-    if !targetRow || !ItemPaths.Has(targetRow)
-        return
-
-    targetPath := ItemPaths[targetRow]
-
-    placeAfter := false
-    itemRect := Buffer(16, 0)
-    NumPut("int", 0, itemRect, 0) ; LVIR_BOUNDS
-    if DllCall("user32\SendMessageW", "ptr", hwnd, "uint", 0x100E,
-        "ptr", targetRow - 1, "ptr", itemRect.Ptr, "ptr") {
-        if isSourceReorder || isManualReorder || ViewMode = "Thumbnail" {
-            left := NumGet(itemRect, 0, "int")
-            right := NumGet(itemRect, 8, "int")
-            placeAfter := x >= Floor((left + right) / 2)
-        } else {
-            top := NumGet(itemRect, 4, "int")
-            bottom := NumGet(itemRect, 12, "int")
-            placeAfter := y >= Floor((top + bottom) / 2)
-        }
-    }
-
-    saved := isManualReorder
-        ? ReorderManualSourcePath(sourceId, sourcePath, targetPath, placeAfter)
-        : isSourceReorder
-        ? ReorderTextSourcePinnedPath(
-            sourceId, sourcePath, targetPath, placeAfter)
-        : ReorderPinnedPath(sourcePath, targetPath, placeAfter)
-    if saved {
+    ; Resolve against the current native geometry and item identity before
+    ; ending capture. The same resolver drives the insertion feedback.
+    kind := TextSourceReorderActive ? "text"
+        : ManualSourceReorderActive ? "manual" : "pinned"
+    sourcePath := TextSourceReorderActive ? TextSourceReorderPath
+        : ManualSourceReorderActive ? ManualSourceReorderPath : PinnedReorderPath
+    sourceId := TextSourceReorderActive ? TextSourceReorderSourceId
+        : ManualSourceReorderActive ? ManualSourceReorderSourceId : ""
+    traceToken := MainHotkeyTraceBegin("internal-reorder-release")
+    MainHotkeyTraceMark("internal-reorder-release-input",
+        "input_tick=" MainHotkeyEventTick())
+    previousCritical := A_IsCritical
+    Critical("On")
+    try {
+        x := SignedMouseCoordinate(lParam & 0xFFFF)
+        y := SignedMouseCoordinate((lParam >> 16) & 0xFFFF)
+        target := ResolveInternalReorderPlacement(hwnd, x, y)
+        CancelFilePointerGesture()
+        PreviewRecoverAfterInteraction()
         StatusKind := "default"
-        SetBackgroundStatus(isManualReorder ? "已保存手动顺序"
-            : isSourceReorder ? "已保存文件夹内置顶顺序"
-            : "已保存固定项顺序", 3000)
+        if !IsObject(target) {
+            MainHotkeyTraceMark("internal-reorder-release-noop")
+            SetBackgroundStatus("顺序未更改", 1500)
+            return 0
+        }
+
+        ; Revalidate the current order in the commit functions. A no-op
+        ; never queues a save. The worker confirms durable persistence later.
+        EnsureReorderConfigCurrent()
+        adjusted := kind = "manual"
+            ? ReorderManualSourcePath(sourceId, sourcePath,
+                target.Path, target.After)
+            : kind = "text"
+            ? ReorderTextSourcePinnedPath(sourceId, sourcePath,
+                target.Path, target.After)
+            : ReorderPinnedPath(sourcePath, target.Path, target.After)
+        if adjusted {
+            MainHotkeyTraceMark("internal-reorder-release-adjusted")
+            RefreshInternalReorderSaveStatus()
+        } else {
+            MainHotkeyTraceMark("internal-reorder-release-noop")
+            SetBackgroundStatus("顺序未更改", 1500)
+        }
+    } catch as err {
+        MainHotkeyTraceMark("internal-reorder-release-failed")
+        if InternalReorderActive()
+            CancelFilePointerGesture()
+        StatusKind := "default"
+        SetBackgroundStatus("排序未完成，请检查当前顺序")
+        ShowPanelMsgBox("排序未完成：`n" err.Message,
+            "排序失败", "Iconx")
+    } finally {
+        Critical(previousCritical)
+        MainHotkeyTraceEnd(traceToken)
     }
+    return 0
 }
 
 CompleteFolderGroupHeaderClick(hwnd, lParam) {
@@ -591,6 +588,7 @@ CancelFilePointerGesture(*) {
     if IsObject(FilePointerGesture)
         FilePointerGesture.Cancelled := true
     FilePointerGesture := 0
+    CancelInternalReorder()
     DragPaths := []
     DragItemContexts := []
     DragStarted := false
@@ -611,7 +609,11 @@ CancelFolderGroupHeaderGesture(*) {
 }
 
 CancelFilePointerGestureForHwnd(hwnd) {
-    global FilePointerGesture, FolderGroupHeaderGesture
+    global FilePointerGesture, FolderGroupHeaderGesture, DragSourceHwnd
+    if InternalReorderActive() && DragSourceHwnd = hwnd {
+        CancelFilePointerGesture()
+        return
+    }
     if IsObject(FolderGroupHeaderGesture)
         && FolderGroupHeaderGesture.Hwnd = hwnd
         CancelFolderGroupHeaderGesture()
@@ -651,8 +653,16 @@ FileViewRightButtonDown(wParam, lParam, msg, hwnd) {
 
 FileViewContextMenuKeyDown(wParam, lParam, msg, hwnd) {
     global PendingContextMenuKeyboardAlternate, PendingContextMenuMouseShift
+    global StatusKind
     if !IsTrackedFileViewHwnd(hwnd)
         return
+    if wParam = 0x1B && InternalReorderActive() {
+        CancelFilePointerGesture()
+        PreviewRecoverAfterInteraction()
+        StatusKind := "default"
+        SetBackgroundStatus("已取消排序", 1500)
+        return 0
+    }
     PreviewHandleKeyDown(wParam, hwnd, lParam)
     static VK_F10 := 0x79
     static VK_APPS := 0x5D
@@ -669,6 +679,9 @@ FileViewContextMenuKeyDown(wParam, lParam, msg, hwnd) {
 
 FileViewCancelInteraction(wParam, lParam, msg, hwnd) {
     if IsTrackedFileViewHwnd(hwnd) {
+        ; The feedback poll re-resolves geometry after native scrolling.
+        if InternalReorderActive()
+            return
         CancelFilePointerGesture()
         PreviewSuppress("scroll", true)
     }
@@ -680,6 +693,9 @@ FileViewCancelMode(wParam, lParam, msg, hwnd) {
 }
 
 FileViewCaptureChanged(wParam, lParam, msg, hwnd) {
+    global InternalReorderReleasingCapture
+    if InternalReorderReleasingCapture
+        return
     ; 原生 ListView 在正常释放期间也会发 WM_CAPTURECHANGED。此时物理
     ; 左键已抬起，NM_CLICK/WM_LBUTTONUP 仍需消费手势，不能提前清除。
     ; 只有按键仍按住时的捕获转移才是真正的取消/外部抢占。
@@ -822,7 +838,7 @@ IsManualSourceReorderRow(row, sourceId) {
     if context.Area != "Source" || !HasProp(context, "SourceId")
         || StrLower(context.SourceId) != StrLower(sourceId)
         return false
-    if HasProp(context, "FolderPinned") && context.FolderPinned
+    if !HasProp(context, "FolderPinned") || context.FolderPinned
         return false
     for folder in LastValidFolderSettings {
         if StrLower(folder.SourceId) = StrLower(sourceId)
@@ -968,44 +984,500 @@ NormalizeInternalDragItems(paths, contexts) {
     return result
 }
 
-ReorderPinnedPath(sourcePath, targetPath, placeAfter) {
-    global PinnedPaths
+; A reorder mark is painted by the existing ListView custom-draw seam.
+; It is not a selection, a child window, or an input target.
+InternalReorderActive() {
+    global PinnedReorderActive, TextSourceReorderActive, ManualSourceReorderActive
+    return PinnedReorderActive || TextSourceReorderActive || ManualSourceReorderActive
+}
 
-    sourceIndex := FindPathIndex(PinnedPaths, sourcePath)
-    targetIndex := FindPathIndex(PinnedPaths, targetPath)
-    if !sourceIndex || !targetIndex || sourceIndex = targetIndex
-        return false
-
-    originalPaths := PinnedPaths.Clone()
-    PinnedPaths.RemoveAt(sourceIndex)
-    targetIndex := FindPathIndex(PinnedPaths, targetPath)
-    insertAt := targetIndex + (placeAfter ? 1 : 0)
-    PinnedPaths.InsertAt(insertAt, sourcePath)
-
-    if PathArraysEqual(PinnedPaths, originalPaths)
-        return false
-
-    try SavePinnedFiles()
-    catch as err {
-        RestoreActivePinnedPaths(originalPaths)
-        try SavePinnedFiles()
-        ShowPanelMsgBox(
-            "无法保存固定项顺序：`n" err.Message,
-            "固定项排序失败",
-            "Iconx"
-        )
-        return false
+CancelInternalReorder() {
+    global PinnedReorderActive, PinnedReorderPath
+    global TextSourceReorderActive, TextSourceReorderPath, TextSourceReorderSourceId
+    global ManualSourceReorderActive, ManualSourceReorderPath, ManualSourceReorderSourceId
+    global DragSourceHwnd
+    wasActive := InternalReorderActive()
+    PinnedReorderActive := false
+    TextSourceReorderActive := false
+    ManualSourceReorderActive := false
+    PinnedReorderPath := ""
+    TextSourceReorderPath := ""
+    TextSourceReorderSourceId := ""
+    ManualSourceReorderPath := ""
+    ManualSourceReorderSourceId := ""
+    if wasActive {
+        ReleaseInternalReorderCapture(DragSourceHwnd)
+        return true
     }
+    ResetInternalReorderFeedback()
+    return false
+}
 
-    PopulatePanel()
+ReleaseInternalReorderCapture(hwnd) {
+    global InternalReorderReleasingCapture
+    ResetInternalReorderFeedback()
+    if hwnd && DllCall("user32\GetCapture", "ptr") = hwnd {
+        InternalReorderReleasingCapture := true
+        try DllCall("user32\ReleaseCapture")
+        finally InternalReorderReleasingCapture := false
+    }
+}
+
+ResetInternalReorderFeedback() {
+    global InternalReorderIndex, InternalReorderUpTick
+    SetTimer(PollInternalReorderFeedback, 0)
+    SetInternalReorderMark(0)
+    InternalReorderIndex := 0
+    InternalReorderUpTick := 0
+}
+
+GetInternalReorderPathIndex(kind, sourceId) {
+    global PinnedPaths
+    paths := kind = "pinned" ? PinnedPaths
+        : kind = "text" ? GetTextSourcePinnedPaths(sourceId)
+        : GetManualReorderOrder(sourceId, &folder, &folderIndex)
+    if !IsObject(paths)
+        return 0
+    indexes := Map()
+    for index, path in paths
+        indexes[PathKey(path)] := index
+    return indexes
+}
+
+ResolveInternalReorderPlacement(hwnd, x, y, dropTarget := unset,
+    fresh := true) {
+    global FileView, ItemPaths, ItemOpenContexts, ActiveWorkspaceId
+    global DragSourceHwnd, PinnedReorderPath
+    global TextSourceReorderActive, TextSourceReorderPath, TextSourceReorderSourceId
+    global ManualSourceReorderActive, ManualSourceReorderPath, ManualSourceReorderSourceId
+    global InternalReorderIndex
+    if !InternalReorderActive() || !IsObject(FileView)
+        || hwnd != FileView.Hwnd || hwnd != DragSourceHwnd
+        || !PointInsideControl(hwnd, x, y)
+        return 0
+    if !IsSet(dropTarget) {
+        screen := ClientToScreenPoint(hwnd, x, y)
+        dropTarget := ResolveDropTarget(screen.X, screen.Y)
+    }
+    if !IsObject(dropTarget) || !HasProp(dropTarget, "GroupId")
+        || !dropTarget.GroupId
+        || !HasProp(dropTarget, "WorkspaceId")
+        || StrLower(dropTarget.WorkspaceId) != StrLower(ActiveWorkspaceId)
+        return 0
+    kind := TextSourceReorderActive ? "text"
+        : ManualSourceReorderActive ? "manual" : "pinned"
+    sourceId := kind = "text" ? TextSourceReorderSourceId
+        : kind = "manual" ? ManualSourceReorderSourceId : ""
+    sourcePath := kind = "text" ? TextSourceReorderPath
+        : kind = "manual" ? ManualSourceReorderPath : PinnedReorderPath
+    if kind = "pinned" {
+        if !ShouldContinuePinnedReorder(dropTarget)
+            return 0
+        row := HitTestPinnedReorderRow(hwnd, x, y)
+    } else {
+        if !HasProp(dropTarget, "SourceId")
+            || StrLower(dropTarget.SourceId) != StrLower(sourceId)
+            || (kind = "text" && dropTarget.Type != "TextSource")
+            return 0
+        row := kind = "text" ? HitTestTextSourceReorderRow(hwnd, x, y, sourceId)
+            : HitTestManualSourceReorderRow(hwnd, x, y, sourceId)
+    }
+    if !row || !ItemPaths.Has(row) || !ItemOpenContexts.Has(row)
+        return 0
+    context := ItemOpenContexts[row]
+    if context.GroupId != dropTarget.GroupId
+        || StrLower(context.WorkspaceId) != StrLower(ActiveWorkspaceId)
+        return 0
+    bounds := GetListItemBounds(hwnd, row)
+    if !IsObject(bounds) || bounds.Right <= bounds.Left || bounds.Bottom <= bounds.Top
+        return 0
+    ; Read the actual native layout. Details rows sort vertically; icon
+    ; and existing Text tile layouts sort horizontally.
+    view := DllCall("user32\SendMessageW", "ptr", hwnd, "uint", 0x108F,
+        "ptr", 0, "ptr", 0, "ptr")
+    horizontal := view != 1 && view != 3
+    after := ReorderPlaceAfter(bounds, x, y, horizontal)
+    if fresh || !IsObject(InternalReorderIndex)
+        InternalReorderIndex := GetInternalReorderPathIndex(kind, sourceId)
+    indexes := InternalReorderIndex
+    targetPath := ItemPaths[row]
+    sourceKey := PathKey(sourcePath), targetKey := PathKey(targetPath)
+    if !IsObject(indexes) || !indexes.Has(sourceKey) || !indexes.Has(targetKey)
+        || !IsReorderMove(indexes[sourceKey], indexes[targetKey], after)
+        return 0
+    return {Hwnd: hwnd, Path: targetPath, After: after,
+        Horizontal: horizontal, Bounds: bounds}
+}
+
+UpdateInternalReorderFeedback(hwnd, x, y, dropTarget := unset) {
+    if IsSet(dropTarget)
+        placement := ResolveInternalReorderPlacement(hwnd, x, y, dropTarget, false)
+    else {
+        screen := ClientToScreenPoint(hwnd, x, y)
+        placement := ResolveInternalReorderPlacement(hwnd, x, y,
+            ResolveDropTarget(screen.X, screen.Y), false)
+    }
+    if !IsObject(placement) {
+        SetInternalReorderMark(0)
+        return
+    }
+    bounds := placement.Bounds
+    thickness := Max(1, DllCall("kernel32\MulDiv", "int", 2,
+        "int", Max(96, DllCall("user32\GetDpiForWindow", "ptr", hwnd, "uint")),
+        "int", 96, "int"))
+    if placement.Horizontal {
+        edge := placement.After ? bounds.Right : bounds.Left
+        left := edge - Floor(thickness / 2)
+        right := left + thickness
+        top := bounds.Top
+        bottom := bounds.Bottom
+    } else {
+        edge := placement.After ? bounds.Bottom : bounds.Top
+        top := edge - Floor(thickness / 2)
+        bottom := top + thickness
+        left := bounds.Left
+        right := bounds.Right
+    }
+    SetInternalReorderMark({Hwnd: hwnd, Left: left, Top: top,
+        Right: right, Bottom: bottom})
+}
+
+PollInternalReorderFeedback(*) {
+    global DragSourceHwnd, FileView, InternalReorderUpTick
+    if !InternalReorderActive() {
+        ResetInternalReorderFeedback()
+        return
+    }
+    hwnd := DragSourceHwnd
+    if !IsObject(FileView) || FileView.Hwnd != hwnd
+        || !DllCall("user32\IsWindowVisible", "ptr", hwnd, "int") {
+        CancelFilePointerGesture()
+        return
+    }
+    if !GetKeyState("LButton", "P") {
+        ; Allow a queued WM_LBUTTONUP to commit before recovering a genuinely
+        ; lost release. Never commit from the polling timer.
+        if !InternalReorderUpTick
+            InternalReorderUpTick := A_TickCount
+        else if A_TickCount - InternalReorderUpTick > 150 {
+            CancelFilePointerGesture()
+            PreviewRecoverAfterInteraction()
+        }
+        return
+    }
+    InternalReorderUpTick := 0
+    if DllCall("user32\GetCapture", "ptr") != hwnd {
+        CancelFilePointerGesture()
+        PreviewRecoverAfterInteraction()
+        return
+    }
+    point := Buffer(8, 0)
+    if !DllCall("user32\GetCursorPos", "ptr", point.Ptr, "int")
+        return
+    client := ScreenToClientPoint(hwnd, NumGet(point, 0, "int"),
+        NumGet(point, 4, "int"))
+    UpdateInternalReorderFeedback(hwnd, client.X, client.Y)
+}
+
+SetInternalReorderMark(mark) {
+    global InternalReorderMark
+    previous := InternalReorderMark
+    if IsObject(previous) && IsObject(mark)
+        && previous.Hwnd = mark.Hwnd && previous.Left = mark.Left
+        && previous.Top = mark.Top && previous.Right = mark.Right
+        && previous.Bottom = mark.Bottom
+        return
+    if !IsObject(previous) && !IsObject(mark)
+        return
+    InternalReorderMark := mark
+    if IsObject(mark)
+        MainHotkeyTraceMark("internal-reorder-mark-change")
+    if IsObject(previous)
+        InvalidateInternalReorderMark(previous)
+    if IsObject(mark)
+        InvalidateInternalReorderMark(mark)
+}
+
+InvalidateInternalReorderMark(mark) {
+    if !DllCall("user32\IsWindow", "ptr", mark.Hwnd, "int")
+        return
+    rect := Buffer(16, 0)
+    NumPut("int", mark.Left, "int", mark.Top, "int", mark.Right,
+        "int", mark.Bottom, rect)
+    DllCall("user32\InvalidateRect", "ptr", mark.Hwnd, "ptr", rect.Ptr, "int", 1)
+}
+
+DrawInternalReorderMark(customDraw) {
+    global InternalReorderMark
+    mark := InternalReorderMark
+    if !IsObject(mark)
+        return
+    hdc := NumGet(customDraw + (A_PtrSize = 8 ? 32 : 16), "ptr")
+    rect := Buffer(16, 0)
+    NumPut("int", mark.Left, "int", mark.Top, "int", mark.Right,
+        "int", mark.Bottom, rect)
+    brush := DllCall("user32\GetSysColorBrush", "int", 13, "ptr") ; COLOR_HIGHLIGHT
+    if DllCall("user32\FillRect", "ptr", hdc, "ptr", rect.Ptr, "ptr", brush, "int")
+        MainHotkeyTraceMark("internal-reorder-mark-painted")
+}
+
+BuildInternalReorderRowPlan(visible, order) {
+    byKey := Map()
+    for entry in visible {
+        key := PathKey(entry.Path)
+        if byKey.Has(key)
+            return 0
+        byKey[key] := entry.Row
+    }
+    plan := []
+    index := 0
+    for path in order {
+        key := PathKey(path)
+        if !byKey.Has(key)
+            continue
+        index += 1
+        row := visible[index].Row
+        from := byKey[key]
+        if row != from
+            plan.Push({Row: row, From: from})
+        byKey.Delete(key)
+    }
+    return index = visible.Length ? plan : 0
+}
+
+CollectInternalReorderVisibleRows(kind, sourceId) {
+    global ItemPaths, ItemOpenContexts
+    visible := []
+    for row, context in ItemOpenContexts {
+        eligible := kind = "pinned" ? context.Area = "Pinned"
+            : context.Area = "Source"
+                && HasProp(context, "SourceId")
+                && StrLower(context.SourceId) = StrLower(sourceId)
+                && HasProp(context, "FolderPinned")
+                && (kind = "text" ? context.FolderPinned : !context.FolderPinned)
+        if eligible && ItemPaths.Has(row)
+            visible.Push({Row: row, Path: ItemPaths[row]})
+    }
+    ; Row maps are normally inserted in order; Map enumeration is not our
+    ; ordering contract. Derive slot order from native row numbers explicitly.
+    ordered := []
+    for entry in visible {
+        at := ordered.Length + 1
+        while at > 1 && ordered[at - 1].Row > entry.Row
+            at -= 1
+        ordered.InsertAt(at, entry)
+    }
+    return ordered
+}
+
+ReadInternalReorderRow(row) {
+    global FileView, ItemPaths, ItemLabels, ItemFolderPaths, ItemKinds, ItemOpenContexts
+    item := Buffer(A_PtrSize = 8 ? 88 : 60, 0)
+    NumPut("uint", 0x2 | 0x8, item, 0) ; LVIF_IMAGE | LVIF_STATE
+    NumPut("int", row - 1, item, 4)
+    NumPut("uint", 0x3, item, 16) ; LVIS_FOCUSED | LVIS_SELECTED
+    if !DllCall("user32\SendMessageW", "ptr", FileView.Hwnd,
+        "uint", 0x104B, "ptr", 0, "ptr", item.Ptr, "ptr")
+        throw Error("无法读取排序项目的原生状态")
+    return {Path: ItemPaths[row], Label: ItemLabels[row],
+        FolderPath: ItemFolderPaths.Has(row) ? ItemFolderPaths[row] : "",
+        HasFolderPath: ItemFolderPaths.Has(row), Kind: ItemKinds[row],
+        Context: ItemOpenContexts[row], Text1: FileView.GetText(row, 1),
+        Text2: FileView.GetText(row, 2),
+        Image: NumGet(item, A_PtrSize = 8 ? 36 : 28, "int"),
+        State: NumGet(item, 12, "uint") & 0x3}
+}
+
+WriteInternalReorderNativeRow(row, data) {
+    global FileView
+    ; Leave position, group, columns and image list untouched. Both displayed
+    ; subitem strings and exact zero-based image index come from the old row.
+    item := Buffer(A_PtrSize = 8 ? 88 : 60, 0)
+    NumPut("uint", 0x1 | 0x2, item, 0) ; LVIF_TEXT | LVIF_IMAGE
+    NumPut("int", row - 1, item, 4)
+    text := data.Text1
+    NumPut("ptr", StrPtr(text), item, A_PtrSize = 8 ? 24 : 20)
+    NumPut("int", data.Image, item, A_PtrSize = 8 ? 36 : 28)
+    if !DllCall("user32\SendMessageW", "ptr", FileView.Hwnd,
+        "uint", 0x104C, "ptr", 0, "ptr", item.Ptr, "ptr")
+        throw Error("无法更新排序项目的原生行")
+    NumPut("uint", 0x1, item, 0)
+    NumPut("int", 1, item, 8)
+    text := data.Text2
+    NumPut("ptr", StrPtr(text), item, A_PtrSize = 8 ? 24 : 20)
+    if !DllCall("user32\SendMessageW", "ptr", FileView.Hwnd,
+        "uint", 0x1074, "ptr", row - 1, "ptr", item.Ptr, "ptr")
+        throw Error("无法更新排序项目的第二列")
+}
+
+SetInternalReorderNativeState(row, state) {
+    global FileView
+    item := Buffer(A_PtrSize = 8 ? 88 : 60, 0)
+    NumPut("uint", state, item, 12)
+    NumPut("uint", 0x3, item, 16)
+    if !DllCall("user32\SendMessageW", "ptr", FileView.Hwnd,
+        "uint", 0x102B, "ptr", row - 1, "ptr", item.Ptr, "ptr")
+        throw Error("无法恢复排序项目的选择状态")
+}
+
+ApplyInternalReorderLocalView(kind, sourceId, order) {
+    global FileView, ItemPaths, ItemLabels, ItemFolderPaths, ItemKinds, ItemOpenContexts
+    global ThumbnailEnhanceQueue, ThumbnailNativePreviewJob, ThumbnailEnhanceGeneration
+    global ActiveWorkspaceId, PanelRenderedWorkspaceId, PanelRenderedScanRevision
+    global PanelRenderedScanComplete, CurrentScanRevision, CurrentScanComplete
+    global PanelRenderSignature, DropGroupSelectionRestoreInProgress, SelectedFilePaths
+    global PanelRenderInProgress
+    if !IsObject(FileView) || PanelRenderInProgress
+        || StrLower(PanelRenderedWorkspaceId) != StrLower(ActiveWorkspaceId)
+        return false
+    plan := BuildInternalReorderRowPlan(
+        CollectInternalReorderVisibleRows(kind, sourceId), order)
+    if !IsObject(plan)
+        return false
+    if !plan.Length {
+        PanelRenderSignature := ComputePanelRenderSignature()
+        PanelRenderedScanRevision := CurrentScanRevision
+        PanelRenderedScanComplete := CurrentScanComplete
+        return true
+    }
+    trace := MainHotkeyTraceBegin("internal-reorder-local-view")
+    previousRestore := DropGroupSelectionRestoreInProgress
+    DropGroupSelectionRestoreInProgress := true
+    oldRows := Map(), rowMoves := Map()
+    try {
+        for move in plan {
+            oldRows[move.Row] := ReadInternalReorderRow(move.Row)
+            rowMoves[move.From] := move.Row
+        }
+        selectionMark := DllCall("user32\SendMessageW", "ptr", FileView.Hwnd,
+            "uint", 0x1042, "ptr", 0, "ptr", 0, "int") + 1
+        PreviewInvalidateList("reorder")
+        FileView.Opt("-Redraw")
+        try {
+            for move in plan {
+                data := oldRows[move.From]
+                WriteInternalReorderNativeRow(move.Row, data)
+            }
+            ; Publish every row map before restoring selection or allowing
+            ; custom-draw callbacks to inspect the new identities.
+            for move in plan {
+                row := move.Row, data := oldRows[move.From]
+                ItemPaths[row] := data.Path
+                ItemLabels[row] := data.Label
+                ItemKinds[row] := data.Kind
+                ItemOpenContexts[row] := data.Context
+                if data.HasFolderPath
+                    ItemFolderPaths[row] := data.FolderPath
+                else if ItemFolderPaths.Has(row)
+                    ItemFolderPaths.Delete(row)
+            }
+            for move in plan
+                SetInternalReorderNativeState(move.Row, 0)
+            for move in plan
+                SetInternalReorderNativeState(move.Row, oldRows[move.From].State)
+            if selectionMark && rowMoves.Has(selectionMark)
+                DllCall("user32\SendMessageW", "ptr", FileView.Hwnd,
+                    "uint", 0x1043, "ptr", 0,
+                    "ptr", rowMoves[selectionMark] - 1, "ptr")
+            for task in ThumbnailEnhanceQueue
+                RemapInternalReorderThumbnailTask(task, rowMoves, oldRows)
+            if IsObject(ThumbnailNativePreviewJob) {
+                task := ThumbnailNativePreviewJob.Task
+                if task.ViewHwnd = FileView.Hwnd
+                    && StrLower(task.WorkspaceId) = StrLower(ActiveWorkspaceId)
+                    RemapInternalReorderThumbnailTask(task, rowMoves, oldRows)
+            }
+            SelectedFilePaths := []
+            for row in GetSelectedFileRows()
+                SelectedFilePaths.Push(ItemPaths[row])
+            PanelRenderSignature := ComputePanelRenderSignature()
+            PanelRenderedScanRevision := CurrentScanRevision
+            PanelRenderedScanComplete := CurrentScanComplete
+        } finally FileView.Opt("+Redraw")
+        for move in plan
+            InvalidateNativeListRow(FileView.Hwnd, move.Row)
+        MainHotkeyTraceMark("internal-reorder-local-rows", "count=" plan.Length)
+        return true
+    } catch as err {
+        PanelRenderSignature := ""
+        MainHotkeyTraceMark("internal-reorder-local-fallback", err.What)
+        return false
+    } finally {
+        DropGroupSelectionRestoreInProgress := previousRestore
+        MainHotkeyTraceEnd(trace)
+    }
+}
+
+RemapInternalReorderThumbnailTask(task, rowMoves, oldRows) {
+    global ThumbnailEnhanceGeneration
+    if task.Generation = ThumbnailEnhanceGeneration
+        && rowMoves.Has(task.Row)
+        && PathsEqual(oldRows[task.Row].Path, task.Path)
+        task.Row := rowMoves[task.Row]
+}
+
+CanUseInternalReorderLocalView() {
+    global PanelRenderedWorkspaceId, ActiveWorkspaceId
+    global PanelRenderedScanRevision, CurrentScanRevision
+    global PanelRenderedScanComplete, CurrentScanComplete
+    global PanelRenderSignature, PanelRenderInProgress, PanelRenderPending
+    return CurrentScanComplete && !PanelRenderInProgress && !PanelRenderPending
+        && StrLower(PanelRenderedWorkspaceId) = StrLower(ActiveWorkspaceId)
+        && PanelRenderedScanRevision = CurrentScanRevision
+        && PanelRenderedScanComplete = CurrentScanComplete
+        && PanelRenderSignature != ""
+}
+
+RenderInternalReorder(kind, sourceId, order, allowLocal := true) {
+    global FileView
+    ; Capture the old state before a native update can partially fail.
+    restore := CaptureViewState([])
+    if !allowLocal || !ApplyInternalReorderLocalView(kind, sourceId, order) {
+        MainHotkeyTraceMark("internal-reorder-full-view-fallback")
+        if !PopulatePanel()
+            throw Error("排序已调整，视图尚未完成更新。")
+        RestoreStableScanViewState(restore)
+    }
+    ; Synchronously paint the already updated ListView, not the whole panel.
+    ; This provides a native paint-return proxy, not a DWM presentation claim.
+    trace := MainHotkeyTraceBegin("internal-reorder-paint")
+    try DllCall("user32\UpdateWindow", "ptr", FileView.Hwnd)
+    finally MainHotkeyTraceEnd(trace)
+    MainHotkeyTraceMark("internal-reorder-view-ready")
+}
+
+EnsureReorderConfigCurrent() {
+    global SettingsController, InternalReorderSettingsReload
+    if InternalReorderSettingsReload
+        throw Error("配置正在重新加载，请完成后再排序。")
+    if IsObject(SettingsController)
+        throw Error("请先关闭设置窗口，再调整项目顺序。")
+    if !InternalReorderSaveBusy() && ConfigFileChangedSinceLoad()
+        throw Error("配置已在外部修改，未保存本次顺序。请刷新配置后重试。")
+}
+
+ReorderPinnedPath(sourcePath, targetPath, placeAfter) {
+    global PinnedPaths, ActiveWorkspaceId, Workspaces, CurrentScanResult
+    workspace := FindWorkspace(ActiveWorkspaceId, Workspaces)
+    if !IsObject(workspace)
+        return false
+    order := BuildReorderedPaths(PinnedPaths, sourcePath, targetPath, placeAfter)
+    if !IsObject(order)
+        return false
+
+    allowLocal := CanUseInternalReorderLocalView()
+    nextResult := CurrentScanResult.Clone()
+    QueueInternalReorderSave("pinned", ActiveWorkspaceId, "", order)
+    RestoreActivePinnedPaths(order)
+    ; Pin membership is unchanged; no new noise override or filesystem scan
+    ; is needed just to change the display order.
+    PublishReorderedScanSnapshot(nextResult, "pinned-order-change")
+    RenderInternalReorder("pinned", "", order, allowLocal)
     return true
 }
 
-ReorderManualSourcePath(sourceId, sourcePath, targetPath, placeAfter) {
-    global LastValidFolderSettings, Workspaces, CurrentScanResult
-    global CurrentConfigFingerprint, CurrentScanRevision
-    global PanelRenderSignature, RecentRenderSignature, CONFIG_VERSION
-
+GetManualReorderOrder(sourceId, &folder, &folderIndex) {
+    global LastValidFolderSettings, CurrentScanResult, SORT_MANUAL
     folder := 0
     folderIndex := 0
     for index, candidate in LastValidFolderSettings {
@@ -1015,33 +1487,48 @@ ReorderManualSourcePath(sourceId, sourcePath, targetPath, placeAfter) {
             break
         }
     }
-    if !IsObject(folder) || folderIndex > CurrentScanResult.Folders.Length
-        return false
+    if !IsObject(folder) || folder.SortMode != SORT_MANUAL
+        || folderIndex > CurrentScanResult.Folders.Length
+        return 0
     scan := CurrentScanResult.Folders[folderIndex]
+    if scan.State = "Pending" || scan.State = "Unavailable"
+        return 0
     order := HasProp(folder, "ManualOrder") ? folder.ManualOrder.Clone() : []
+    seen := Map()
+    for path in order
+        seen[PathKey(path)] := true
     for item in scan.Files {
-        if !ArrayContainsPath(order, item.Path)
+        key := PathKey(item.Path)
+        if !seen.Has(key) {
             order.Push(item.Path)
+            seen[key] := true
+        }
     }
-    sourceIndex := FindPathIndex(order, sourcePath)
-    targetIndex := FindPathIndex(order, targetPath)
-    if !sourceIndex || !targetIndex || sourceIndex = targetIndex
+    return order
+}
+
+ReorderManualSourcePath(sourceId, sourcePath, targetPath, placeAfter) {
+    global Workspaces, CurrentScanResult
+
+    original := GetManualReorderOrder(sourceId, &folder, &folderIndex)
+    if !IsObject(original)
         return false
-    original := order.Clone()
-    moved := order.RemoveAt(sourceIndex)
-    targetIndex := FindPathIndex(order, targetPath)
-    order.InsertAt(targetIndex + (placeAfter ? 1 : 0), moved)
-    if PathArraysEqual(original, order)
+    order := BuildReorderedPaths(original, sourcePath, targetPath, placeAfter)
+    if !IsObject(order)
         return false
 
-    try AtomicConfigEdit(WriteManualSourceOrder.Bind(
-        sourceId, folder.Path, order))
-    catch as err {
-        ShowPanelMsgBox("无法保存手动顺序：`n" err.Message,
-            "手动排序失败", "Iconx")
-        return false
-    }
+    allowLocal := CanUseInternalReorderLocalView()
+    ; Prepare the independent scan candidate before publication. The previous
+    ; complete snapshot and the worker's pending result may share folder refs.
+    nextResult := CurrentScanResult.Clone()
+    nextResult.Folders := CurrentScanResult.Folders.Clone()
+    scan := CurrentScanResult.Folders[folderIndex].Clone()
+    scanFiles := scan.Files.Clone()
+    ApplyManualFileOrder(&scanFiles, order)
+    scan.Files := scanFiles
+    nextResult.Folders[folderIndex] := scan
 
+    QueueInternalReorderSave("manual", sourceId, folder.Path, order)
     folder.ManualOrder := order.Clone()
     for workspace in Workspaces {
         for source in workspace.Sources {
@@ -1049,21 +1536,64 @@ ReorderManualSourcePath(sourceId, sourcePath, targetPath, placeAfter) {
                 source.ManualOrder := order.Clone()
         }
     }
-    ; AHK v2 requires a real variable for a ByRef argument; object properties
-    ; such as scan.Files cannot be passed with '&' directly.
-    scanFiles := scan.Files
-    ApplyManualFileOrder(&scanFiles, order)
-    scan.Files := scanFiles
-    CurrentConfigFingerprint := ComputeConfigFingerprint(
-        LastValidFolderSettings)
-    CurrentScanResult.Fingerprint := CurrentConfigFingerprint
+    PublishReorderedScanSnapshot(nextResult, "manual-order-change")
+    RenderInternalReorder("manual", sourceId, order, allowLocal)
+    return true
+}
+
+PublishReorderedScanSnapshot(nextResult, reason) {
+    global CurrentScanResult, CurrentScanRevision, CurrentScanComplete
+    global LastValidFolderSettings, CurrentConfigFingerprint, ActiveWorkspaceId
+    global PanelRenderSignature, RecentRenderSignature, ScanResultLoaded
+    global WorkerRunning, WorkerWorkspaceId, WorkerFingerprint
+    global ScanCacheWritePending
+    CurrentConfigFingerprint := ComputeConfigFingerprint(LastValidFolderSettings)
+    nextResult.Fingerprint := CurrentConfigFingerprint
+    nextResult.WorkspaceId := ActiveWorkspaceId
+    CurrentScanResult := nextResult
     CurrentScanRevision := NextScanContentRevision()
     PanelRenderSignature := ""
     RecentRenderSignature := ""
-    RememberCurrentWorkspaceSnapshot()
-    QueueCurrentScanCacheWrite()
-    PopulatePanel()
-    return true
+    CurrentScanComplete := CurrentScanComplete
+        && IsScanResultStructurallyComplete(nextResult, LastValidFolderSettings)
+    if ScanResultLoaded
+        RememberCurrentWorkspaceSnapshot()
+    if CurrentScanComplete {
+        ; Replace any older deferred snapshot for the same workspace now,
+        ; rather than letting an old job win a later cache-write timer race.
+        SetTimer(FlushPendingScanCacheWrite, 0)
+        ScanCacheWritePending := false
+        QueueDeferredWorkspaceSnapshotWrite(nextResult, ActiveWorkspaceId,
+            CurrentConfigFingerprint)
+    }
+    if !CurrentScanComplete || (WorkerRunning
+        && StrLower(WorkerWorkspaceId) = StrLower(ActiveWorkspaceId)
+        && WorkerFingerprint != CurrentConfigFingerprint)
+        StartBackgroundScan(0, reason, false)
+}
+
+IsReorderMove(sourceIndex, targetIndex, placeAfter) {
+    return sourceIndex > 0 && targetIndex > 0 && sourceIndex != targetIndex
+        && (placeAfter ? sourceIndex != targetIndex + 1
+            : sourceIndex != targetIndex - 1)
+}
+
+BuildReorderedPaths(paths, sourcePath, targetPath, placeAfter) {
+    sourceIndex := FindPathIndex(paths, sourcePath)
+    targetIndex := FindPathIndex(paths, targetPath)
+    if !IsReorderMove(sourceIndex, targetIndex, placeAfter)
+        return 0
+    result := paths.Clone()
+    moved := result.RemoveAt(sourceIndex)
+    if sourceIndex < targetIndex
+        targetIndex -= 1
+    result.InsertAt(targetIndex + (placeAfter ? 1 : 0), moved)
+    return result
+}
+
+ReorderPlaceAfter(bounds, x, y, horizontal) {
+    return horizontal ? x >= Floor((bounds.Left + bounds.Right) / 2)
+        : y >= Floor((bounds.Top + bounds.Bottom) / 2)
 }
 
 WriteManualSourceOrder(sourceId, sourceRoot, order, tempPath) {

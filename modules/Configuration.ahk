@@ -632,7 +632,7 @@ LoadSettings(*) {
 }
 
 LoadSettingsGuarded(expectedShowGeneration := unset) {
-    global PanelShowFinishGeneration, PanelVisible
+    global PanelShowFinishGeneration, PanelVisible, InternalReorderSettingsReload
     previousCritical := A_IsCritical
     Critical("On")
     try {
@@ -646,11 +646,15 @@ LoadSettingsGuarded(expectedShowGeneration := unset) {
             return false
         }
         ResetMainHotkeyGesture(1, "settings-begin")
+        InternalReorderSettingsReload := true
     } finally Critical(previousCritical)
     try {
         LoadSettingsCore()
         return true
-    } finally ResetMainHotkeyGesture(-1, "settings-end")
+    } finally {
+        InternalReorderSettingsReload := false
+        ResetMainHotkeyGesture(-1, "settings-end")
+    }
 }
 
 LoadSettingsCore() {
@@ -691,6 +695,8 @@ LoadSettingsCore() {
     global FileManagerProvider, FileManagerExecutable
     global FILE_MANAGER_WINDOWS_SHELL
     global GlobalNoiseFilter, NOISE_FILTER_INHERIT
+    if !FlushInternalReorderSaves()
+        throw Error("存在未确认的排序保存，不能重新加载旧配置。")
     ; A full reload must not read an older Active value while a fast runtime
     ; workspace switch is still waiting for its coalesced persistence timer.
     if !FlushPendingActiveWorkspacePersistence(true)

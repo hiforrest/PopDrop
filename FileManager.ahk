@@ -838,6 +838,39 @@ AddFileManagerCandidate(candidates, path) {
         candidates.Push(path)
 }
 
+ParseFileManagerParametersForSelfTest(parameters) {
+    ; CommandLineToArgvW expects a full command line. File-manager adapter
+    ; builders intentionally return only the parameters (lpParameters).
+    ; Do not apply the ordinary argument escaping rules to argv[0].
+    executable := "PopDropSelfTest.exe"
+    result := ParseWindowsCommandLineForSelfTest(
+        executable (parameters = "" ? "" : " " parameters))
+    AssertSelfTest(result.Length >= 1 && result[1] == executable,
+        "文件管理器自测：模拟程序名正确解析")
+    result.RemoveAt(1)
+    return result
+}
+
+LogFileManagerParameterDiagnostic(label, parameters, expected) {
+    bare := ParseWindowsCommandLineForSelfTest(parameters)
+    actual := ParseFileManagerParametersForSelfTest(parameters)
+    bareMatches := bare.Length = 1 && bare[1] == expected
+    actualMatches := actual.Length = 1 && actual[1] == expected
+    FileAppend("参数诊断：" label "`n"
+        . "  预期参数=[" expected "]`n"
+        . "  序列化参数串=[" parameters "]`n"
+        . "  原测试直接解析："
+        . (bareMatches ? "PASS（通过）" : "FAIL（不通过）")
+        . "；数量=" bare.Length "`n", "*", "UTF-8")
+    for index, value in bare
+        FileAppend("    原 argv[" index "]=[" value "]`n", "*", "UTF-8")
+    FileAppend("  模拟完整命令行解析："
+        . (actualMatches ? "PASS（通过）" : "FAIL（不通过）")
+        . "；数量=" actual.Length "`n", "*", "UTF-8")
+    for index, value in actual
+        FileAppend("    新 argv[" index "]=[" value "]`n", "*", "UTF-8")
+}
+
 RunFileManagerSelfTests() {
     global FILE_MANAGER_WINDOWS_SHELL, FILE_MANAGER_DIRECTORY_OPUS
     global FILE_MANAGER_TOTAL_COMMANDER, FILE_MANAGER_XYPLORER
@@ -928,26 +961,32 @@ RunFileManagerSelfTests() {
     commandLine := BuildWindowsParameterString(
         ["/acmd", "Go", specialFile,
             "OPENCONTAINER", "NEWTAB=deflister,findexisting", "TOFRONT"])
-    roundTrip := ParseWindowsCommandLineForSelfTest(commandLine)
+    roundTrip := ParseFileManagerParametersForSelfTest(commandLine)
     AssertSelfTest(roundTrip.Length = 6
         && roundTrip[3] = specialFile
         && SubStr(commandLine, 1, 9) = "/acmd Go "
         && !InStr(commandLine, '"/acmd"'),
         "文件管理器特殊字符参数可无损还原")
-    xyFolderRoundTrip := ParseWindowsCommandLineForSelfTest(
-        BuildWindowsParameterString(xyFolderArgs))
-    xyRevealRoundTrip := ParseWindowsCommandLineForSelfTest(
-        BuildWindowsParameterString(xyRevealArgs))
+    xyFolderLine := BuildWindowsParameterString(xyFolderArgs)
+    xyRevealLine := BuildWindowsParameterString(xyRevealArgs)
+    ; Capture both interpretations of the same synthetic fixture. The old
+    ; test treated the first parameter as argv[0], which has special rules.
+    LogFileManagerParameterDiagnostic("XYplorer 文件夹", xyFolderLine,
+        specialFolder "\")
+    LogFileManagerParameterDiagnostic("XYplorer 单项目", xyRevealLine,
+        specialFile)
+    xyFolderRoundTrip := ParseFileManagerParametersForSelfTest(xyFolderLine)
+    xyRevealRoundTrip := ParseFileManagerParametersForSelfTest(xyRevealLine)
     AssertSelfTest(xyFolderRoundTrip.Length = 1
         && xyFolderRoundTrip[1] = specialFolder "\"
         && xyRevealRoundTrip.Length = 1
         && xyRevealRoundTrip[1] = specialFile,
         "XYplorer 路径参数可无损还原")
-    dcRoundTrip := ParseWindowsCommandLineForSelfTest(
+    dcRoundTrip := ParseFileManagerParametersForSelfTest(
         BuildWindowsParameterString(dcRevealArgs))
-    filesRoundTrip := ParseWindowsCommandLineForSelfTest(
+    filesRoundTrip := ParseFileManagerParametersForSelfTest(
         BuildWindowsParameterString(filesRevealArgs))
-    fcRoundTrip := ParseWindowsCommandLineForSelfTest(
+    fcRoundTrip := ParseFileManagerParametersForSelfTest(
         BuildWindowsParameterString(fcRevealArgs))
     AssertSelfTest(dcRoundTrip.Length = 2
         && dcRoundTrip[1] = "-C"

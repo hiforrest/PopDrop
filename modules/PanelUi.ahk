@@ -1386,8 +1386,11 @@ QueueDeferredWorkspaceSnapshotWrite(result, workspaceId, fingerprint) {
     global DeferredWorkspaceSnapshotWrites
     if workspaceId = "" || !IsObject(result)
         return false
+    snapshot := CloneScanResultForWorker(result)
+    snapshot.Fingerprint := fingerprint
+    snapshot.WorkspaceId := workspaceId
     DeferredWorkspaceSnapshotWrites[StrLower(workspaceId)] := {
-        Result: CloneScanResultForWorker(result),
+        Result: snapshot,
         WorkspaceId: workspaceId,
         Fingerprint: fingerprint
     }
@@ -1401,7 +1404,7 @@ FlushDeferredWorkspaceSnapshotWrites(force := false) {
     try {
     if !DeferredWorkspaceSnapshotWrites.Count
         return true
-    if PanelVisible && !force {
+    if InternalReorderSaveBusy() || (PanelVisible && !force) {
         SetTimer(FlushDeferredWorkspaceSnapshotWrites, -750)
         return false
     }
@@ -1409,6 +1412,8 @@ FlushDeferredWorkspaceSnapshotWrites(force := false) {
     DeferredWorkspaceSnapshotWrites := Map()
     success := true
     for _, job in pending {
+        if !WorkspaceSnapshotFingerprintCurrent(job.WorkspaceId, job.Fingerprint)
+            continue
         if !WriteWorkspaceSnapshot(
             job.Result, job.WorkspaceId, job.Fingerprint)
             success := false
@@ -1984,6 +1989,12 @@ BuildTrayMenu() {
 }
 
 RequestExitPopDrop(*) {
+    if !FlushInternalReorderSaves() {
+        ShowPanelMsgBox("排序尚未可靠保存，已取消退出。"
+            . "`n请打开面板，点击状态栏重试或放弃未保存顺序。",
+            "无法退出", "Icon!")
+        return
+    }
     if PrepareExitWithTransfers()
         ExitApp()
 }
@@ -2292,7 +2303,9 @@ FinishPanelShowCore(generation) {
     ; redraws the toolbar, creating a deterministic flash after every summon.
     ; Internal writers keep LoadedConfigStamp current, so only a genuine
     ; external/config-file change needs the expensive reload path.
-    configChanged := ConfigFileChangedSinceLoad()
+    ; A worker may have replaced config before the main thread receives its
+    ; acknowledgment. Do not reload a partial/older optimistic sequence.
+    configChanged := !InternalReorderSaveBusy() && ConfigFileChangedSinceLoad()
     if generation != PanelShowFinishGeneration || !PanelVisible
         return false
     if configChanged {
@@ -2680,7 +2693,14 @@ HandlePanelClose(*) {
 }
 
 HandlePanelEscape(*) {
-    global EscapeHidesPanel
+    global EscapeHidesPanel, StatusKind
+    if InternalReorderActive() {
+        CancelFilePointerGesture()
+        PreviewRecoverAfterInteraction()
+        StatusKind := "default"
+        SetBackgroundStatus("已取消排序", 1500)
+        return true
+    }
     if CloseExternalQuickPreview()
         return true
     if ClearTextBlockSearch()

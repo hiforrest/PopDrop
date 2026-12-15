@@ -102,12 +102,19 @@ global DROP_ADAPTER_UNSUPPORTED := "Unsupported"
 ; Self-tests need the same in-memory defaults as the main process,
 ; but must not acquire the main-instance mutex or initialize the UI.
 isMainHotkeySelfTest := A_Args.Length && A_Args[1] = "--self-test-main-hotkey"
-isSelfTest := isMainHotkeySelfTest
+isInternalReorderSelfTest := A_Args.Length
+    && A_Args[1] = "--self-test-internal-reorder"
+isSelfTest := isMainHotkeySelfTest || isInternalReorderSelfTest
     || (A_Args.Length && A_Args[1] = "--self-test")
 
 if A_Args.Length >= 3 && A_Args[1] = "--thumbnail-cache-worker" {
     try WinHide("ahk_id " A_ScriptHwnd)
     RunThumbnailCacheWorkerMode(A_Args[2], A_Args[3])
+    ExitApp
+}
+
+if A_Args.Length >= 3 && A_Args[1] = "--internal-reorder-save-worker" {
+    RunInternalReorderSaveWorker(A_Args[2], A_Args[3])
     ExitApp
 }
 
@@ -214,6 +221,7 @@ global WorkspaceOverflowIds := []
 global WORKSPACE_VISIBLE_TAB_LIMIT := 8
 global ActiveWorkspaceType := WORKSPACE_TYPE_FILES
 global SettingsController := 0
+global InternalReorderSettingsReload := false
 global MaxFilesPerFolder := 8
 global IncludeSubfolders := false
 global ThumbnailSize := 96
@@ -381,6 +389,10 @@ global TextSourceReorderSourceId := ""
 global ManualSourceReorderActive := false
 global ManualSourceReorderPath := ""
 global ManualSourceReorderSourceId := ""
+global InternalReorderMark := 0
+global InternalReorderIndex := 0
+global InternalReorderUpTick := 0
+global InternalReorderReleasingCapture := false
 global DropVTable := 0
 global DropCallbacks := []
 global DataVTable := 0
@@ -645,7 +657,10 @@ global MAIN_HOTKEY_WAKE_MESSAGE := 0x8033
 ; Includes above also initialize the preview and other in-memory state
 ; required by the existing self-tests. Exit before config or GUI startup.
 if isSelfTest {
-    RunSelfTests(isMainHotkeySelfTest)
+    if isInternalReorderSelfTest
+        RunInternalReorderDiagnosticSuite()
+    else
+        RunSelfTests(isMainHotkeySelfTest)
     ExitApp(0)
 }
 
@@ -720,6 +735,7 @@ OnMessage(0x004E, FileViewNotify)         ; WM_NOTIFY (group header click)
 #Include modules\ItemActions.ahk
 #Include modules\ContextMenus.ahk
 #Include modules\PointerInput.ahk
+#Include modules\InternalReorderSave.ahk
 #Include modules\ForegroundFileResolver.ahk
 #Include modules\ForegroundFile.ahk
 #Include modules\FileOperations.ahk

@@ -2486,6 +2486,16 @@ LoadWorkspaceSnapshot(workspaceId, fingerprint) {
     return ReadScanResult(path, "", fingerprint, workspaceId)
 }
 
+WorkspaceSnapshotFingerprintCurrent(workspaceId, fingerprint) {
+    global ActiveWorkspaceId, CurrentConfigFingerprint
+    if StrLower(workspaceId) = StrLower(ActiveWorkspaceId)
+        return fingerprint = CurrentConfigFingerprint
+    found := FindWorkspace(workspaceId)
+    return IsObject(found) && fingerprint = ComputeConfigFingerprint(
+        found.Value.Sources, found.Value.Id, found.Value.Type,
+        found.Value.PinnedPaths)
+}
+
 WriteWorkspaceSnapshot(result, workspaceId, fingerprint) {
     global CacheWritable
     if RuntimeIndexSaveSnapshot(result, workspaceId, fingerprint)
@@ -2654,14 +2664,15 @@ WriteScanRequest(path, generation, sourceKeys := 0, includeRecent := false,
     }
 }
 
-StartScanWorkerProcess(requestPath, readyPath) {
+StartScanWorkerProcess(requestPath, readyPath,
+    workerMode := "--scan-worker", retainHandle := false) {
     if A_IsCompiled {
         executable := A_ScriptFullPath
-        arguments := [A_ScriptFullPath, "--scan-worker", requestPath, readyPath]
+        arguments := [A_ScriptFullPath, workerMode, requestPath, readyPath]
     } else {
         executable := A_AhkPath
         arguments := [A_AhkPath, A_ScriptFullPath,
-            "--scan-worker", requestPath, readyPath]
+            workerMode, requestPath, readyPath]
     }
     commandLine := ""
     for argument in arguments
@@ -2684,6 +2695,8 @@ StartScanWorkerProcess(requestPath, readyPath) {
     pid := NumGet(processInfo, A_PtrSize * 2, "uint")
     if threadHandle
         DllCall("kernel32\CloseHandle", "ptr", threadHandle)
+    if retainHandle
+        return {Pid: pid, Handle: processHandle}
     if processHandle
         DllCall("kernel32\CloseHandle", "ptr", processHandle)
     return pid
@@ -3138,7 +3151,7 @@ IsScanResultStructurallyComplete(result, folderSettings) {
 WriteCurrentScanCache() {
     global CacheWritable, CacheFilePath, CurrentScanResult
     global CurrentScanComplete
-    if !CacheWritable || !CurrentScanComplete
+    if !CacheWritable || !CurrentScanComplete || InternalReorderSaveBusy()
         return false
     if RuntimeIndexSaveSnapshot(CurrentScanResult)
         return true
@@ -3168,7 +3181,7 @@ FlushPendingScanCacheWrite(force := false) {
     if !ScanCacheWritePending
         return
     ScanCacheWritePending := false
-    if PanelVisible && !force
+    if InternalReorderSaveBusy() || (PanelVisible && !force)
         return QueueDeferredWorkspaceSnapshotWrite(CurrentScanResult,
             ActiveWorkspaceId, CurrentConfigFingerprint)
     WriteCurrentScanCache()
@@ -3393,6 +3406,13 @@ PollInactiveWorkspaceScan() {
     }
     completePath := job.ReadyPath "\\complete.ini"
     if FileExist(completePath) {
+        if InternalReorderSaveBusy()
+            return
+        if !WorkspaceSnapshotFingerprintCurrent(job.WorkspaceId, job.Fingerprint) {
+            RequeueInactiveWorkspaceJob(job)
+            FinishInactiveWorkspaceScan()
+            return
+        }
         if IniRead(completePath, "Meta", "Generation", "") = job.Generation
             && IsWorkspaceScanStructurallyComplete(
                 job.Result, job.WorkspaceId) {
@@ -3604,6 +3624,8 @@ FindFolderScanResult(results, folderPath, folderName := "", index := 0) {
 
 SetBackgroundStatus(text, duration := 0) {
     global StatusText, StatusKind, StatusTimerToken
+    if RefreshInternalReorderSaveStatus()
+        return
     if !IsObject(StatusText) || StatusKind = "user"
         return
     StatusKind := "background"
@@ -3616,6 +3638,8 @@ SetBackgroundStatus(text, duration := 0) {
 
 RestoreDefaultStatus(token) {
     global StatusText, StatusKind, StatusTimerToken
+    if RefreshInternalReorderSaveStatus()
+        return
     if token != StatusTimerToken || StatusKind = "user"
         return
     StatusKind := "default"
