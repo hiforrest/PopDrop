@@ -132,6 +132,8 @@ RegisterDropTargetWindow(hwnd, targetPtr) {
 
 RevokePanelDropTargets() {
     global DropTargetRegisteredHwnds, DropTargetObjects
+    SetDropGroupHighlight(0)
+    SetDropToolbarHover()
     for hwnd, targetPtr in DropTargetRegisteredHwnds {
         if DllCall("user32\IsWindow", "ptr", hwnd, "int")
             try DllCall("ole32\RevokeDragDrop", "ptr", hwnd, "int")
@@ -276,6 +278,7 @@ DropTargetDragEnterCore(dataObject, keyState, screenX, screenY, effectPtr) {
         if session.IsInternal && IsObject(ActiveInternalDragContext) {
             CacheDropSessionPaths(
                 session, ActiveInternalDragContext.Paths, false)
+            session.InternalItems := GetActiveInternalDropItems(session.Paths)
         } else {
             if CanPreloadHDropForFolderFeedback(
                 session.Decision, session.AsyncInfo, session.SourceKind) {
@@ -352,6 +355,7 @@ FinalizeDeferredDropLeave(token) {
 DropTargetDropCore(dataObject, keyState, screenX, screenY, effectPtr) {
     global ActiveDropSession, DROP_ADAPTER_HDROP, DROP_ADAPTER_TEXT
     BeginIncomingDropCommit()
+    MainHotkeyTraceMark("cross-group-drop-enter")
     try {
         CancelDeferredDropLeave()
         if !IsObject(ActiveDropSession) || ActiveDropSession.Unsupported {
@@ -405,14 +409,13 @@ DropTargetDropCore(dataObject, keyState, screenX, screenY, effectPtr) {
                         && HasProp(session.Decision, "HasExplicitUrl")
                         && session.Decision.HasExplicitUrl
                         session.Paths := DedupeWebHDropPaths(session.Paths)
-                    session.InternalItems := GetActiveInternalDropItems(
-                        session.Paths)
-                    session.PathInfo := BuildDropPathInfo(session.Paths)
+                    session.InternalItems := session.IsInternal
+                        ? GetActiveInternalDropItems(session.Paths) : []
                     session.SourceKind := ClassifyDropSource(
-                        session.InternalItems,
-                        IsObject(ActiveInternalDragContext))
+                        session.InternalItems, session.IsInternal)
                     ExecuteLocalDrop(session.Paths, target, effect,
-                        session.InternalItems, session.SourceKind)
+                        session.InternalItems, session.SourceKind,
+                        session.IsInternal)
                 }
             } else {
                 CreateExternalTransfer(dataObject, adapter, target)
@@ -712,6 +715,12 @@ UpdateDropFeedback(keyState, screenX, screenY, effectPtr) {
         && ActiveDropSession.SourceKind = "External"
         && target.Type = "Files"
         effect := (ActiveDropSession.AllowedEffects & 1) ? 1 : 0
+    if effect && ActiveDropSession.IsInternal && CrossGroupDropBusy()
+        && (target.Type = "Files" || target.Type = "TextSource") {
+        target.Available := false
+        target.Reason := "已有跨栏文件操作进行中，请等待明确结果。"
+        effect := 0
+    }
     skipCount := GetDropPreviewSkipCount(target, effect,
         ActiveDropSession.Paths, ActiveDropSession.InternalItems,
         ActiveDropSession.PathInfo)
@@ -1403,11 +1412,8 @@ RestoreDropStatus(snapshot) {
 
 ShowDropFeedback(target, effect, itemCount, skipCount := 0) {
     global StatusText, StatusKind, CurrentStatusAction, ActiveDropSession
-    SetDropGroupHighlight(HasProp(target, "GroupId")
-        ? target.GroupId : 0)
-    SetAddSourceDropHover(target.Type = "AddSource" && target.Available)
-    SetPinnedDropHover((target.Type = "Pinned"
-        || target.Type = "TextPinned") && target.Available)
+    SetDropGroupHighlight(DropFeedbackGroupId(target, effect))
+    SetDropToolbarHover(target, effect)
     CurrentStatusAction := 0
     StatusKind := "user"
     if !IsObject(StatusText)
@@ -1415,6 +1421,7 @@ ShowDropFeedback(target, effect, itemCount, skipCount := 0) {
     payloadKind := IsObject(ActiveDropSession)
         ? ActiveDropSession.PayloadKind : "Unknown"
     signature := target.Type "|" target.Available "|" effect "|"
+        . DropFeedbackGroupId(target, effect) "|"
         . itemCount "|" skipCount "|" payloadKind "|"
         . (HasProp(target, "Name") ? target.Name : "") "|"
         . (HasProp(target, "Reason") ? target.Reason : "")
@@ -1470,108 +1477,112 @@ ShowDropFeedback(target, effect, itemCount, skipCount := 0) {
     ; synchronous repaint here makes the footer and native Tab text flicker.
 }
 
-SetAddSourceDropHover(active) {
-    global FolderDropAddSourceButton
-    if IsObject(FolderDropAddSourceButton)
-        DllCall("user32\SendMessageW",
-            "ptr", FolderDropAddSourceButton.Hwnd,
-            "uint", 0x00F3, "ptr", active ? 1 : 0, "ptr", 0, "ptr")
+DropFeedbackGroupId(target, effect) {
+    return IsObject(target) && target.Available && effect
+        && HasProp(target, "GroupId") ? target.GroupId : 0
 }
 
-SetPinnedDropHover(active) {
+SetDropToolbarHover(target := 0, effect := 0) {
     global FolderDropAddSourceButton, FolderDropPinnedZone, FolderDropUiMode
-    control := FolderDropUiMode = "FoldersSplit"
-        ? FolderDropPinnedZone : FolderDropAddSourceButton
-    if (FolderDropUiMode = "Files" || FolderDropUiMode = "FoldersSplit")
-        && IsObject(control)
-        DllCall("user32\SendMessageW", "ptr",
-            control.Hwnd,
-            "uint", 0x00F3, "ptr", active ? 1 : 0, "ptr", 0, "ptr")
-}
-
-CaptureDropGroupUserSelection() {
-    global FileView, ItemPaths
-    paths := []
-    focusPath := ""
-    if !IsObject(FileView)
-        return {Paths: paths, FocusPath: focusPath}
-    for row in GetSelectedFileRows() {
-        if ItemPaths.Has(row)
-            paths.Push(ItemPaths[row])
-    }
-    focusRow := FileView.GetNext(0, "F")
-    if focusRow && ItemPaths.Has(focusRow)
-        focusPath := ItemPaths[focusRow]
-    return {Paths: paths, FocusPath: focusPath}
-}
-
-RestoreDropGroupUserSelection(snapshot) {
-    global FileView, ItemPaths, SelectedFilePaths
-    global DropGroupSelectionRestoreInProgress
-    if !IsObject(snapshot) || !IsObject(FileView)
-        return false
-
-    current := []
-    for row in GetSelectedFileRows() {
-        if ItemPaths.Has(row)
-            current.Push(ItemPaths[row])
-    }
-    focusRow := FileView.GetNext(0, "F")
-    focusPath := focusRow && ItemPaths.Has(focusRow)
-        ? ItemPaths[focusRow] : ""
-
-    needsRestore := !PathArraysEqual(current, snapshot.Paths)
-        || !PathsEqual(focusPath, snapshot.FocusPath)
-    if needsRestore {
-        DropGroupSelectionRestoreInProgress := true
-        try {
-            FileView.Modify(0, "-Select -Focus")
-            restoreFocusRow := 0
-            for row, path in ItemPaths {
-                if ArrayContainsPath(snapshot.Paths, path)
-                    FileView.Modify(row, "Select")
-                if snapshot.FocusPath != ""
-                    && PathsEqual(path, snapshot.FocusPath)
-                    restoreFocusRow := row
-            }
-            if restoreFocusRow
-                FileView.Modify(restoreFocusRow, "Focus Vis")
-        } finally {
-            DropGroupSelectionRestoreInProgress := false
+    static previous := 0
+    hwnd := 0
+    if IsObject(target) && target.Available && effect {
+        if target.Type = "AddSource" && IsObject(FolderDropAddSourceButton)
+            hwnd := FolderDropAddSourceButton.Hwnd
+        else if target.Type = "Pinned" || target.Type = "TextPinned" {
+            control := FolderDropUiMode = "FoldersSplit"
+                ? FolderDropPinnedZone : FolderDropAddSourceButton
+            if (FolderDropUiMode = "Files" || FolderDropUiMode = "FoldersSplit")
+                && IsObject(control) && !DropFeedbackGroupId(target, effect)
+                hwnd := control.Hwnd
         }
     }
-    SelectedFilePaths := snapshot.Paths.Clone()
-    return true
+    if hwnd = previous
+        return
+    if previous && DllCall("user32\IsWindow", "ptr", previous, "int")
+        DllCall("user32\SendMessageW", "ptr", previous,
+            "uint", 0x00F3, "ptr", 0, "ptr", 0, "ptr")
+    previous := hwnd
+    if hwnd
+        DllCall("user32\SendMessageW", "ptr", hwnd,
+            "uint", 0x00F3, "ptr", 1, "ptr", 0, "ptr")
 }
 
+; Paint through the native ListView's existing postpaint seam. No HWND
+; overlay, LVGS_SELECTED, selection snapshot or synchronous repaint.
 SetDropGroupHighlight(groupId) {
-    global ActiveDropHighlightedGroup, FileView
-    global DropGroupSelectionSnapshot
-    if groupId = ActiveDropHighlightedGroup
+    global DropGroupHighlight, FileView
+    previous := DropGroupHighlight
+    next := 0
+    if groupId && IsObject(FileView) {
+        hwnd := FileView.Hwnd
+        rect := GetListGroupRect(hwnd, groupId)
+        if IsObject(rect) {
+            rect.Hwnd := hwnd
+            rect.GroupId := groupId
+            next := rect
+        }
+    }
+    if IsObject(previous) && IsObject(next)
+        && previous.Hwnd = next.Hwnd && previous.GroupId = next.GroupId
+        && previous.Left = next.Left && previous.Top = next.Top
+        && previous.Right = next.Right && previous.Bottom = next.Bottom
         return
-
-    if IsObject(FileView) && !ActiveDropHighlightedGroup && groupId {
-        ; Preserve the real selection before LVGS_SELECTED is used to paint the
-        ; whole source group as a drop target.
-        SetTimer(UpdateSelectionStatus, 0)
-        DropGroupSelectionSnapshot := CaptureDropGroupUserSelection()
+    if !IsObject(previous) && !IsObject(next)
+        return
+    DropGroupHighlight := next
+    if IsObject(previous) {
+        InvalidateInternalReorderMark(previous)
+        ; Native scrolling can move the old group between DragOver events.
+        if DllCall("user32\IsWindow", "ptr", previous.Hwnd, "int") {
+            rect := GetListGroupRect(previous.Hwnd, previous.GroupId)
+            if IsObject(rect) {
+                rect.Hwnd := previous.Hwnd
+                InvalidateInternalReorderMark(rect)
+            }
+        }
     }
-
-    if IsObject(FileView) && ActiveDropHighlightedGroup
-        SetListGroupSelected(FileView.Hwnd,
-            ActiveDropHighlightedGroup, false)
-
-    ActiveDropHighlightedGroup := groupId
-
-    if IsObject(FileView) && groupId {
-        SetListGroupSelected(FileView.Hwnd, groupId, true)
-    } else if IsObject(DropGroupSelectionSnapshot) {
-        ; ItemSelect generated by the visual group state is never allowed to
-        ; become the user's persistent selection/cache.
-        SetTimer(UpdateSelectionStatus, 0)
-        RestoreDropGroupUserSelection(DropGroupSelectionSnapshot)
-        DropGroupSelectionSnapshot := 0
+    if IsObject(next) {
+        MainHotkeyTraceMark("cross-group-target-change")
+        SetInternalReorderMark(0)
+        InvalidateInternalReorderMark(next)
     }
+}
+
+DrawDropGroupHighlight(customDraw, hwnd) {
+    global DropGroupHighlight
+    mark := DropGroupHighlight
+    if !IsObject(mark) || mark.Hwnd != hwnd
+        return
+    rect := GetListGroupRect(hwnd, mark.GroupId)
+    if !IsObject(rect)
+        return
+    rect.Hwnd := hwnd
+    rect.GroupId := mark.GroupId
+    DropGroupHighlight := rect
+    hdc := NumGet(customDraw + (A_PtrSize = 8 ? 32 : 16), "ptr")
+    brush := DllCall("user32\GetSysColorBrush", "int", 13, "ptr")
+    dpi := DllCall("user32\GetDpiForWindow", "ptr", hwnd, "uint")
+    edge := Max(2, Round(2 * dpi / 96))
+    ; Draw the actual four edges; the DC clips offscreen portions.
+    ; Clipping the rectangle before drawing would create a false boundary
+    ; at the viewport edge when a group is partially scrolled out.
+    left := rect.Left, top := rect.Top
+    right := rect.Right, bottom := rect.Bottom
+    if right <= left || bottom <= top
+        return
+    for r in [
+        [left, top, right, Min(bottom, top + edge)],
+        [left, Max(top, bottom - edge), right, bottom],
+        [left, top, Min(right, left + edge), bottom],
+        [Max(left, right - edge), top, right, bottom]
+    ] {
+        native := Buffer(16, 0)
+        NumPut("int", r[1], "int", r[2], "int", r[3], "int", r[4], native)
+        DllCall("user32\FillRect", "ptr", hdc, "ptr", native.Ptr,
+            "ptr", brush, "int")
+    }
+    MainHotkeyTraceMark("cross-group-target-painted")
 }
 
 SetListGroupSelected(hwnd, groupId, selected) {
@@ -1599,12 +1610,12 @@ SetListGroupSelected(hwnd, groupId, selected) {
 
 ClearDropVisuals() {
     SetDropGroupHighlight(0)
-    SetAddSourceDropHover(false)
-    SetPinnedDropHover(false)
+    SetDropToolbarHover()
     HideFolderDropMode()
 }
 
-ExecuteLocalDrop(paths, target, effect, internalItems, sourceKind) {
+ExecuteLocalDrop(paths, target, effect, internalItems, sourceKind,
+    isInternal := false) {
     global ActiveWorkspaceId
     targetWorkspaceId := HasProp(target, "WorkspaceId")
         && target.WorkspaceId != "" ? target.WorkspaceId : ActiveWorkspaceId
@@ -1612,7 +1623,10 @@ ExecuteLocalDrop(paths, target, effect, internalItems, sourceKind) {
         return AddFolderSourcesToWorkspace(paths, targetWorkspaceId,
             target.Name, HasProp(target, "SourceDefaults")
                 ? target.SourceDefaults : 0)
+    asynchronous := isInternal
+        && (target.Type = "Files" || target.Type = "TextSource")
     validation := target.Type = "Pinned" || target.Type = "TextPinned"
+        || asynchronous
         ? {Available: true, Writable: true, Reason: ""}
         : ValidateDropFolder(target.Path, true)
     if !validation.Available || !validation.Writable {
@@ -1654,6 +1668,8 @@ ExecuteLocalDrop(paths, target, effect, internalItems, sourceKind) {
         operationContext.RemoveMovedPinsWorkspaceId := targetWorkspaceId
         operationContext.RemoveMovedPinnedPaths := paths.Clone()
     }
+    if asynchronous
+        return QueueCrossGroupDrop(operation, paths, target.Path, operationContext)
     return PerformShellFileOperation(operation, paths, target.Path,
         operationContext)
 }

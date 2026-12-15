@@ -80,6 +80,21 @@
 长期架构决策见 [ADR 0001](docs/adr/0001-decouple-internal-reorder-view-and-persistence.md)；
 原生行映射和局部更新见 [工作区热视图](HOT_WORKSPACE_VIEWS.md)。
 
+## 跨栏文件操作的结果确认边界（Ticket 03）
+
+- `modules/CrossGroupDrop.ahk` 管理内部跨栏复制/移动请求，同一时刻仅受理一个在途操作；
+  等待源拖拽收尾后由独立 Worker 重新验证目标、准备载荷并执行既有 Shell 文件操作。受理状态
+  不表示磁盘内容已改变，也不能作为固定项路径映射或成功反馈的依据。
+- Worker 通过独立请求和结果数据包交接准备结果、实际 Shell 结果、路径映射与失败信息；
+  结果先写临时文件再发布。主进程读取后调用既有 `CompleteShellFileOperation` 处理确认结果、
+  固定项映射与刷新，继续遵守工作区身份及扫描完整性约束。
+- Worker 可能在结果丢失前已改变磁盘内容；无法确认结果时提示检查源、目标及固定项，必要时
+  请求校准扫描，不报告虚假成功或自动重复传输。普通退出和重载须等待在途操作有明确结果，
+  不静默遗弃。
+- 同区域排序的配置事务边界不变；外部拖入、固定项添加、Launcher 与 AddSource 不因本票
+  自动改用该 Worker。长期决策见
+  [ADR 0002](docs/adr/0002-decouple-cross-group-drop-feedback-and-file-operation.md)。
+
 ## 运行模块
 
 主入口包含 `modules\\ScanCacheIntegrity.inc`。原 `modules\\ScanCache.ahk` 仅保留用于既有静态

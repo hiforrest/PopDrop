@@ -553,28 +553,36 @@ PerformShellFileOperation(operation, paths, targetPath, operationContext := 0) {
     ; Native IFileOperation pipeline. The advised
     ; IFileOperationProgressSink records actual destination Shell items;
     ; PerformOperations is always followed by GetAnyOperationsAborted.
-    global Panel, PinnedPaths, ActiveWorkspaceId
-    operationWorkspaceId := IsObject(operationContext)
-        && HasProp(operationContext, "WorkspaceId")
-        && operationContext.WorkspaceId != ""
-        ? operationContext.WorkspaceId : ActiveWorkspaceId
+    global Panel
     if operation != "copy" && operation != "move"
         return {Success: 0, Failed: paths.Length, Skipped: 0,
             Aborted: false, Changed: false, RefreshQueued: false}
     targetPath := NormalizePath(targetPath)
-    targetName := IsObject(operationContext)
-        && HasProp(operationContext, "TargetName")
-        && operationContext.TargetName != ""
-        ? operationContext.TargetName : GetFileName(targetPath)
+    prepared := PrepareShellFileOperation(operation, paths,
+        targetPath, operationContext)
+    viewState := 0
+    if prepared.ValidPaths.Length || prepared.AdoptedPaths.Length {
+        viewStatePaths := prepared.ValidPaths.Clone()
+        for path in prepared.AdoptedPaths
+            viewStatePaths.Push(path)
+        viewState := CaptureViewState(viewStatePaths)
+    }
+    state := RunPreparedShellFileOperation(operation, targetPath,
+        prepared, Panel.Hwnd, false)
+    if state.Error != ""
+        ShowPanelMsgBox("文件操作失败：`n" state.Error,
+            operation = "copy" ? "复制到" : "移动到", "Iconx")
+    return CompleteShellFileOperation(operation, targetPath, operationContext,
+        prepared, state, viewState)
+}
+
+PrepareShellFileOperation(operation, paths, targetPath, operationContext := 0) {
     internalItems := IsObject(operationContext)
         && HasProp(operationContext, "InternalItems")
         ? operationContext.InternalItems : []
     targetSourceId := IsObject(operationContext)
         && HasProp(operationContext, "TargetSourceId")
         ? operationContext.TargetSourceId : ""
-    suppressFinalStatus := IsObject(operationContext)
-        && HasProp(operationContext, "SuppressFinalStatus")
-        && operationContext.SuppressFinalStatus
     adoptDirectDrop := IsObject(operationContext)
         && HasProp(operationContext, "FromDrop") && operationContext.FromDrop
         && HasProp(operationContext, "SourceKind")
@@ -621,50 +629,15 @@ PerformShellFileOperation(operation, paths, targetPath, operationContext := 0) {
         if !ArrayContainsPath(validPaths, path)
             validPaths.Push(path)
     }
-    if !validPaths.Length {
-        if adoptedPaths.Length {
-            viewState := CaptureViewState(adoptedPaths)
-            try RememberSuccessfulTarget(targetPath)
-            catch {
-                ; The file is already safe in the target. A recent-target
-                ; bookkeeping failure must not trigger a second copy.
-            }
-            QueueSingleRefreshAfterFileOperation(viewState, Map())
-            if !suppressFinalStatus
-                SetActionStatus(
-                    "来源已将 " adoptedPaths.Length
-                    . " 个项目直接保存到「" targetName
-                    . "」，PopDrop 未重复复制    打开目标文件夹",
-                    OpenFolderInFileManager.Bind(targetPath))
-            return {
-                Success: adoptedPaths.Length,
-                Failed: 0,
-                Skipped: skipped + noOp,
-                Aborted: false,
-                Changed: true,
-                RefreshQueued: true,
-                Details: validationDetails,
-                ResultPaths: adoptedPaths.Clone(),
-                Adopted: adoptedPaths.Length
-            }
-        }
-        message := noOp
-            ? "所选项目已属于该来源或目标与源位置相同，没有需要执行的项目。"
-            : "没有可执行的项目；失效路径或文件夹自身/后代目标已跳过。"
-        if !suppressFinalStatus
-            SetActionStatus(message "    打开目标文件夹",
-                OpenFolderInFileManager.Bind(targetPath))
-        return {
-            Success: 0, Failed: 0, Skipped: skipped + noOp,
-            Aborted: false, Changed: false, RefreshQueued: false,
-            Details: validationDetails
-        }
-    }
+    return {ValidPaths: validPaths, AdoptedPaths: adoptedPaths,
+        Skipped: skipped, NoOp: noOp, ValidationDetails: validationDetails}
+}
 
-    viewStatePaths := validPaths.Clone()
-    for path in adoptedPaths
-        viewStatePaths.Push(path)
-    viewState := CaptureViewState(viewStatePaths)
+RunPreparedShellFileOperation(operation, targetPath, prepared,
+    ownerHwnd := 0, worker := false) {
+    validPaths := prepared.ValidPaths
+    adoptedPaths := prepared.AdoptedPaths
+    validationDetails := prepared.ValidationDetails
     state := {
         Operation: operation,
         Target: targetPath,
@@ -675,10 +648,13 @@ PerformShellFileOperation(operation, paths, targetPath, operationContext := 0) {
         ResultPaths: adoptedPaths.Clone(),
         Adopted: adoptedPaths.Length,
         PinnedMappingFailures: [],
-        Details: []
+        Details: [], Error: "", Aborted: false,
+        PerformHr: 0x80004005, Worker: worker
     }
     for detail in validationDetails
         state.Details.Push(detail)
+    if !validPaths.Length
+        return state
     sink := CreateFileOperationProgressSink(state)
     fileOperation := 0
     destinationItem := 0
@@ -698,7 +674,7 @@ PerformShellFileOperation(operation, paths, targetPath, operationContext := 0) {
         ; FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOFX_SHOWELEVATIONPROMPT.
         ; 冲突、文件占用、合并和取消仍交由 Shell 标准界面处理。
         ComCall(5, fileOperation, "uint", 0x40240)
-        ComCall(9, fileOperation, "ptr", Panel.Hwnd)
+        ComCall(9, fileOperation, "ptr", ownerHwnd)
         hr := ComCall(3, fileOperation, "ptr", sink.Ptr, "uint*", &cookie)
         if hr != 0
             throw Error("无法订阅文件操作结果。")
@@ -734,13 +710,17 @@ PerformShellFileOperation(operation, paths, targetPath, operationContext := 0) {
         if !queued
             throw Error("没有项目能够加入 Windows Shell 操作队列。")
 
-        BeginAutoHidePause()
-        try performHr := ComCall(21, fileOperation)
-        finally EndAutoHidePause()
+        if worker
+            performHr := ComCall(21, fileOperation)
+        else {
+            BeginAutoHidePause()
+            try performHr := ComCall(21, fileOperation)
+            finally EndAutoHidePause()
+        }
         ComCall(22, fileOperation, "int*", &aborted)
     } catch as err {
-        ShowPanelMsgBox("文件操作失败：`n" err.Message,
-            operation = "copy" ? "复制到" : "移动到", "Iconx")
+        state.Error := err.Message
+        state.Details.Push(err.Message)
     } finally {
         if fileOperation && cookie
             try ComCall(4, fileOperation, "uint", cookie)
@@ -751,7 +731,101 @@ PerformShellFileOperation(operation, paths, targetPath, operationContext := 0) {
         ReleaseFileOperationSink(sink)
     }
 
+    state.Aborted := !!aborted
+    state.PerformHr := performHr
+    if worker && !HResultSucceeded(performHr) && !aborted && state.Error = "" {
+        state.Error := "Windows Shell 操作未完成（HRESULT "
+            . Format("0x{:08X}", performHr & 0xFFFFFFFF) "）。"
+        state.Details.Push(state.Error)
+    }
+    ; A successful item callback is the evidence, not just PerformOperations'
+    ; HRESULT. Missing callbacks must not turn into a full-batch success.
+    if worker && !aborted && state.Success + state.Failed < validPaths.Length {
+        missing := validPaths.Length - state.Success - state.Failed
+        state.Failed += missing
+        state.Details.Push(missing " 个项目未收到 Shell 完成确认。")
+    }
+    return state
+}
+
+CompleteShellFileOperation(operation, targetPath, operationContext,
+    prepared, state, viewState, asynchronous := false) {
+    global ActiveWorkspaceId
+    operationWorkspaceId := IsObject(operationContext)
+        && HasProp(operationContext, "WorkspaceId")
+        && operationContext.WorkspaceId != ""
+        ? operationContext.WorkspaceId : ActiveWorkspaceId
+    targetName := IsObject(operationContext)
+        && HasProp(operationContext, "TargetName")
+        && operationContext.TargetName != ""
+        ? operationContext.TargetName : GetFileName(targetPath)
+    suppressFinalStatus := IsObject(operationContext)
+        && HasProp(operationContext, "SuppressFinalStatus")
+        && operationContext.SuppressFinalStatus
+    validPaths := prepared.ValidPaths
+    adoptedPaths := prepared.AdoptedPaths
+    skipped := prepared.Skipped
+    noOp := prepared.NoOp
+    validationDetails := prepared.ValidationDetails
+    aborted := state.Aborted
+    performHr := state.PerformHr
+    if asynchronous && state.Error != "" && !state.Changed {
+        if validPaths.Length
+            StartBackgroundScan(0, "file-operation", false)
+        SetActionStatus("跨栏文件操作失败或未确认完成；请检查源和目标，查看详情",
+            ShowFileOperationDetails.Bind(state.Details.Clone(), targetPath))
+        if state.PinnedMappingFailures.Length
+            ShowPanelMsgBox("以下固定项可能已移动，但未收到可验证的新路径：`n"
+                . JoinArray(state.PinnedMappingFailures, "`n")
+                . "`n请检查源、目标与固定项。", "跨栏操作需要检查", "Icon!")
+        return {Success: 0, Failed: Max(state.Failed, validPaths.Length),
+            Skipped: skipped + noOp, Aborted: aborted, Changed: false,
+            RefreshQueued: false, Details: state.Details,
+            ResultPaths: [], Adopted: 0}
+    }
+    if !validPaths.Length {
+        if adoptedPaths.Length {
+            try RememberSuccessfulTarget(targetPath)
+            catch {
+                ; The file is already safe in the target. A recent-target
+                ; bookkeeping failure must not trigger a second copy.
+            }
+            if IsObject(viewState)
+                QueueSingleRefreshAfterFileOperation(viewState, Map())
+            if !suppressFinalStatus
+                SetActionStatus(
+                    "来源已将 " adoptedPaths.Length
+                    . " 个项目直接保存到「" targetName
+                    . "」，PopDrop 未重复复制    打开目标文件夹",
+                    OpenFolderInFileManager.Bind(targetPath))
+            return {
+                Success: adoptedPaths.Length,
+                Failed: 0,
+                Skipped: skipped + noOp,
+                Aborted: false,
+                Changed: true,
+                RefreshQueued: true,
+                Details: validationDetails,
+                ResultPaths: adoptedPaths.Clone(),
+                Adopted: adoptedPaths.Length
+            }
+        }
+        message := noOp
+            ? "所选项目已属于该来源或目标与源位置相同，没有需要执行的项目。"
+            : "没有可执行的项目；失效路径或文件夹自身/后代目标已跳过。"
+        if !suppressFinalStatus
+            SetActionStatus(message "    打开目标文件夹",
+                OpenFolderInFileManager.Bind(targetPath))
+        return {
+            Success: 0, Failed: 0, Skipped: skipped + noOp,
+            Aborted: false, Changed: false, RefreshQueued: false,
+            Details: validationDetails
+        }
+    }
+
     totalFailures := state.Failed + skipped + noOp
+    if asynchronous && state.Error != ""
+        totalFailures := Max(1, totalFailures)
     refreshQueued := false
     if state.Changed {
         pinnedUpdateFailed := false
@@ -785,8 +859,10 @@ PerformShellFileOperation(operation, paths, targetPath, operationContext := 0) {
             ShowPanelMsgBox("文件操作已完成，但无法保存最近目标：`n"
                 err.Message, "目标记录失败", "Icon!")
         if StrLower(operationWorkspaceId) = StrLower(ActiveWorkspaceId) {
-            QueueSingleRefreshAfterFileOperation(viewState, state.Mappings)
-            refreshQueued := true
+            if IsObject(viewState) {
+                QueueSingleRefreshAfterFileOperation(viewState, state.Mappings)
+                refreshQueued := true
+            }
         }
         ; If the user switched workspaces while the Shell operation re-entered
         ; the message loop, do not publish selection/scan-restore state into
@@ -817,6 +893,8 @@ PerformShellFileOperation(operation, paths, targetPath, operationContext := 0) {
                 targetPath, state.ResultPaths)
             message .= "；文件已保存到目标文件夹；"
                 . "部分项目因当前显示或筛选规则未显示。"
+        if asynchronous && state.Error != ""
+            message .= "；部分结果未确认，请检查源和目标"
         if pinnedUpdateFailed
             message .= "；固定项需要检查"
         if !suppressFinalStatus {
@@ -827,6 +905,9 @@ PerformShellFileOperation(operation, paths, targetPath, operationContext := 0) {
                 SetActionStatus(message,
                     OpenFolderInFileManager.Bind(targetPath))
         }
+    } else if asynchronous && state.Failed && !aborted {
+        SetActionStatus("跨栏文件操作未完成；请查看详情",
+            ShowFileOperationDetails.Bind(state.Details.Clone(), targetPath))
     } else if aborted || HResultSucceeded(performHr) {
         if !suppressFinalStatus
             SetUserStatus("操作已取消，未产生文件变化")
@@ -1336,6 +1417,17 @@ RecordFileOperationResult(this, originalItem, hr, createdItem) {
             return
         }
         newPath := createdItem ? GetShellItemPath(createdItem) : ""
+        if HasProp(state, "Worker") && state.Worker
+            && (newPath = "" || PathsEqual(newPath, originalPath)) {
+            state.Failed += 1
+            state.Error := "部分 Shell 结果未返回可验证的目标路径。"
+            if originalPath != "" {
+                state.Details.Push(originalPath "：未收到可验证目标路径，请检查源和目标")
+                if state.Operation = "move"
+                    state.PinnedMappingFailures.Push(originalPath)
+            }
+            return
+        }
         state.Success += 1
         state.Changed := true
         if newPath != ""

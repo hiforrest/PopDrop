@@ -429,12 +429,12 @@ NavigatePanelFileViewSingle(direction, *) {
 }
 
 ClearPanelListGroupSelection(hwnd) {
-    global FileView, GroupDropTargets, ActiveDropHighlightedGroup
+    global FileView, GroupDropTargets
     if !IsObject(FileView) || hwnd != FileView.Hwnd
         return false
     for groupId, _ in GroupDropTargets
         SetListGroupSelected(hwnd, groupId, false)
-    ActiveDropHighlightedGroup := 0
+    SetDropGroupHighlight(0)
     return true
 }
 
@@ -649,7 +649,7 @@ RecentContextMenu(list, row, isRightClick, x, y) {
 }
 
 FileViewItemSelect(list, row, selected) {
-    global ActiveDropHighlightedGroup, DropGroupSelectionRestoreInProgress
+    global DropGroupSelectionRestoreInProgress
     ; A range or marquee selection emits several ItemSelect events. Defer the
     ; summary until the control has finished updating the full selection.
     ; Owner-drawn text cards need an explicit row invalidation because native
@@ -664,7 +664,7 @@ FileViewItemSelect(list, row, selected) {
         DllCall("user32\InvalidateRect", "ptr", list.Hwnd,
             "ptr", nativeRect.Ptr, "int", 0)
     }
-    if ActiveDropHighlightedGroup || DropGroupSelectionRestoreInProgress
+    if DropGroupSelectionRestoreInProgress
         return
     SetTimer(UpdateSelectionStatus, -1)
     QuickPreviewScheduleUpdate()
@@ -672,13 +672,17 @@ FileViewItemSelect(list, row, selected) {
 
 UpdateSelectionStatus() {
     global FileView, ItemPaths, StatusText, SelectedFilePaths, StatusKind
-    global ActiveDropHighlightedGroup, DropGroupSelectionRestoreInProgress
-    if ActiveDropHighlightedGroup || DropGroupSelectionRestoreInProgress
+    global DropGroupSelectionRestoreInProgress, ActiveDropSession
+    if DropGroupSelectionRestoreInProgress
         return
     selectedRows := GetSelectedFileRows()
     SelectedFilePaths := []
     for row in selectedRows
         SelectedFilePaths.Push(ItemPaths[row])
+    ; During a real drag retain the resolved action text, not the selection
+    ; summary. The actual selection cache above is still kept current.
+    if IsObject(ActiveDropSession)
+        return
     if selectedRows.Length = 1 {
         StatusKind := "user"
         StatusText.Text := ItemPaths[selectedRows[1]]

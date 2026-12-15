@@ -26,6 +26,7 @@ RunSelfTests(mainHotkeyOnly := false) {
         RunPreviewSelfTests()
         RunFileManagerSelfTests()
         RunFolderDropSelfTests()
+        RunCrossGroupDropSelfTests()
         RunFolderSourceConfigSelfTests()
         RunSourceManagementSelfTests()
         RunSourceRemovalConfigSelfTests()
@@ -1598,6 +1599,169 @@ RunCacheMaintenanceSelfTests() {
         "只清理已删除工作区的孤立快照")
     AssertSelfTest(RegExMatch(CacheMaintenanceToday(), "^\d{8}$"),
         "每日维护日期使用本地自然日")
+}
+
+RunCrossGroupDropSelfTests() {
+    global FileView, ItemPaths, SelectedFilePaths, DropGroupHighlight
+    global GroupDropTargets
+    ; The handoff is tied to deliberate input, not the last-input clock.
+    AssertSelfTest(CrossGroupDropShouldProtectAutoHide(false, true),
+        "跨栏源拖拽未收尾时保护面板")
+    AssertSelfTest(CrossGroupDropShouldProtectAutoHide(true, false),
+        "无明确离开动作时保护跨栏焦点交接")
+    AssertSelfTest(!CrossGroupDropShouldProtectAutoHide(true, true),
+        "源拖拽收尾后明确离开恢复自动隐藏")
+    AssertSelfTest(CrossGroupDropMouseIntent(0x200, 0, false) = ""
+        && CrossGroupDropMouseIntent(0x202, 0, false) = "",
+        "鼠标移动和松手不能解除跨栏保护")
+    AssertSelfTest(CrossGroupDropMouseIntent(0x201, 0, false) = "outside-click"
+        && CrossGroupDropMouseIntent(0x201, 0, true) = "inside-click",
+        "仅真实鼠标按下区分面板内外操作")
+    AssertSelfTest(CrossGroupDropMouseIntent(0x201, 1, false) = "",
+        "注入鼠标输入不解除跨栏保护")
+    AssertSelfTest(CrossGroupDropKeyboardIntent(0x104, 9, 0x20, true, false)
+        = "app-switch", "真实 Alt+Tab 可解除跨栏保护")
+    AssertSelfTest(CrossGroupDropKeyboardIntent(0x104, 9, 0x30, true, false)
+        = "", "注入 Alt+Tab 不解除跨栏保护")
+    AssertSelfTest(CrossGroupDropKeyboardIntent(0x100, 0x41, 0, true, false)
+        = "" && CrossGroupDropKeyboardIntent(0x100, 0x41, 0, false, false)
+        = "outside-key", "面板内正常按键与外部按键区分")
+    AssertSelfTest(!CrossGroupDropMaySettleFocus(true, false, 100)
+        && !CrossGroupDropMaySettleFocus(false, false, 900)
+        && !CrossGroupDropMaySettleFocus(true, true, 900)
+        && CrossGroupDropMaySettleFocus(true, false, 800),
+        "仅确认前台稳定且无待刷新时正常结束保护")
+    AssertSelfTest(!CrossGroupDropProtectsAutoHide(0),
+        "没有跨栏投放时不影响自动隐藏")
+    oldView := FileView
+    oldPaths := ItemPaths
+    oldSelected := SelectedFilePaths
+    oldTargets := GroupDropTargets
+    testGui := Gui()
+    try {
+        FileView := testGui.AddListView("w360 h220 Icon", ["Name"])
+        DllCall("user32\SendMessageW", "ptr", FileView.Hwnd,
+            "uint", 0x109D, "ptr", 1, "ptr", 0, "ptr")
+        InsertListGroup(1, "来源")
+        InsertListGroup(2, "目标")
+        FileView.Add(, "a.txt")
+        SetListItemGroup(1, 1)
+        FileView.Add(, "b.txt")
+        SetListItemGroup(2, 1)
+        FileView.Add(, "c.txt")
+        SetListItemGroup(3, 2)
+        testGui.Show("NA x-20000 y-20000 w360 h220")
+        ItemPaths := Map(1, "a.txt", 2, "b.txt", 3, "c.txt")
+        SelectedFilePaths := ["a.txt"]
+        FileView.Modify(1, "Select Focus")
+        before := FileView.GetNext(0)
+        AssertSelfTest(before = 1, "真实单选测试前置条件")
+        target := {Type: "Files", Available: false, GroupId: 2}
+        AssertSelfTest(DropFeedbackGroupId(target, 1) = 0,
+            "不可用目标不显示跨栏提示")
+        target.Available := true
+        AssertSelfTest(DropFeedbackGroupId(target, 0) = 0,
+            "无合法效果不显示跨栏提示")
+        AssertSelfTest(DropFeedbackGroupId(target, 1) = 2,
+            "合法效果使用目标组独立提示")
+        SetDropGroupHighlight(2)
+        AssertSelfTest(IsObject(DropGroupHighlight)
+            && DropGroupHighlight.GroupId = 2,
+            "合法组通过原生列表矩形生成独立提示")
+        AssertSelfTest(FileView.GetNext(0) = before
+            && FileView.GetNext(before) = 0
+            && SelectedFilePaths.Length = 1,
+            "提示存在期间不增加真实选择或选择缓存")
+        SetDropGroupHighlight(0)
+        AssertSelfTest(!IsObject(DropGroupHighlight),
+            "目标提示已清理")
+        AssertSelfTest(FileView.GetNext(0) = before
+            && FileView.GetNext(before) = 0
+            && FileView.GetNext(0, "F") = 1
+            && SelectedFilePaths.Length = 1
+            && SelectedFilePaths[1] = "a.txt",
+            "目标提示及撤销不改变真实选择、焦点或缓存")
+        FileView.Modify(2, "Select")
+        SelectedFilePaths := ["a.txt", "b.txt"]
+        SetDropGroupHighlight(2)
+        AssertSelfTest(FileView.GetNext(0) = 1
+            && FileView.GetNext(1) = 2 && FileView.GetNext(2) = 0
+            && PathArraysEqual(SelectedFilePaths, ["a.txt", "b.txt"]),
+            "真实多选在目标提示期间不被增加或覆盖")
+        SetDropGroupHighlight(0)
+        AssertSelfTest(FileView.GetNext(0) = 1
+            && FileView.GetNext(1) = 2 && FileView.GetNext(2) = 0
+            && PathArraysEqual(SelectedFilePaths, ["a.txt", "b.txt"]),
+            "取消目标提示后真实多选不变")
+    } finally {
+        SetDropGroupHighlight(0)
+        testGui.Destroy()
+        FileView := oldView
+        ItemPaths := oldPaths
+        SelectedFilePaths := oldSelected
+        GroupDropTargets := oldTargets
+    }
+
+    root := A_Temp "\PopDrop-T03-self-test-"
+        . DllCall("kernel32\GetCurrentProcessId", "uint") "-" A_TickCount
+    safeCleanup := true
+    try {
+        source := root "\源"
+        target := root "\目标"
+        DirCreate(source)
+        DirCreate(target)
+        copyPath := source "\复制.txt"
+        movePath := source "\移动.txt"
+        FileAppend("copy", copyPath, "UTF-8")
+        FileAppend("move", movePath, "UTF-8")
+        for operation, path in Map("copy", copyPath, "move", movePath) {
+            directory := root "\" operation
+            DirCreate(directory)
+            WriteCrossGroupDropRequest(directory, operation, [path],
+                target, "", [{Path: path, Area: "Source",
+                    SourcePath: source, SourceId: "source"}])
+            process := StartScanWorkerProcess(directory "\request.txt",
+                directory, "--cross-group-drop-worker", true)
+            try {
+                wait := DllCall("kernel32\WaitForSingleObject",
+                    "ptr", process.Handle, "uint", 30000, "uint")
+                if wait != 0
+                    safeCleanup := false
+                AssertSelfTest(wait = 0, "跨栏文件操作子进程正常退出；诊断目录：" root)
+                result := ReadCrossGroupDropResult(directory "\result.txt")
+                AssertSelfTest(result.State.Success = 1
+                    && result.State.Failed = 0 && result.State.Error = "",
+                    "跨栏 " operation " 返回 Shell 确认结果")
+                destination := target "\" GetFileName(path)
+                AssertSelfTest(FileExist(destination)
+                    && FileRead(destination, "UTF-8") = operation,
+                    "跨栏 " operation " 目标文件内容正确")
+                AssertSelfTest(!!FileExist(path) = (operation = "copy"),
+                    "跨栏复制保留源，移动仅在成功后由 Shell 移除源")
+            } finally DllCall("kernel32\CloseHandle", "ptr", process.Handle)
+        }
+
+        directory := root "\invalid"
+        DirCreate(directory)
+        WriteCrossGroupDropRequest(directory, "move", [copyPath],
+            root "\不存在", "", [])
+        process := StartScanWorkerProcess(directory "\request.txt",
+            directory, "--cross-group-drop-worker", true)
+        try {
+            wait := DllCall("kernel32\WaitForSingleObject",
+                "ptr", process.Handle, "uint", 30000, "uint")
+            if wait != 0
+                safeCleanup := false
+            AssertSelfTest(wait = 0, "失败操作子进程正常退出；诊断目录：" root)
+            result := ReadCrossGroupDropResult(directory "\result.txt")
+            AssertSelfTest(result.State.Success = 0
+                && result.State.Error != "" && FileExist(copyPath),
+                "失效目标返回失败并保留源文件")
+        } finally DllCall("kernel32\CloseHandle", "ptr", process.Handle)
+    } finally {
+        if safeCleanup
+            try DirDelete(root, true)
+    }
 }
 
 RunFolderDropSelfTests() {

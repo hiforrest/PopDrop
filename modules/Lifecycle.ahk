@@ -8,12 +8,18 @@ Cleanup(*) {
     global SourceRemovalDialog
     ; Reload/normal process exit must not abandon an in-flight replacement.
     ; Returning nonzero cancels an ordinary AHK exit before cleanup starts.
+    if CrossGroupDropBusy() {
+        try ShowPanelMsgBox("跨栏文件操作仍在进行中，已取消退出或重载。"
+            . "`n请等待明确的操作结果后再退出。", "文件操作进行中", "Icon!")
+        return 1
+    }
     if !FlushInternalReorderSaves() {
         try ShowPanelMsgBox("排序尚未可靠保存，已取消退出或重载。"
             . "`n请打开面板，点击状态栏重试或放弃未保存顺序。",
             "排序尚未保存", "Icon!")
         return 1
     }
+    CrossGroupDropCleanupIntentHooks()
     MainHotkeyTraceFlush()
     StopAutoHideWatchdog()
     CancelAutoHideCheck()

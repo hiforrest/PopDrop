@@ -113,6 +113,11 @@ if A_Args.Length >= 3 && A_Args[1] = "--thumbnail-cache-worker" {
     ExitApp
 }
 
+if A_Args.Length >= 3 && A_Args[1] = "--cross-group-drop-worker" {
+    RunCrossGroupDropWorker(A_Args[2], A_Args[3])
+    ExitApp
+}
+
 if A_Args.Length >= 3 && A_Args[1] = "--internal-reorder-save-worker" {
     RunInternalReorderSaveWorker(A_Args[2], A_Args[3])
     ExitApp
@@ -414,9 +419,8 @@ global IncomingDropCommitActive := false
 global IncomingDropLastEventTick := 0
 global GroupDropTargets := Map()
 global DropFolderValidationCache := Map()
-global ActiveDropHighlightedGroup := 0
+global DropGroupHighlight := 0
 ; LVGS_SELECTED is visual drop-target feedback, not a user selection.
-global DropGroupSelectionSnapshot := 0
 global DropGroupSelectionRestoreInProgress := false
 global ConfigErrors := []
 global LastValidFolderSettings := []
@@ -739,6 +743,7 @@ OnMessage(0x004E, FileViewNotify)         ; WM_NOTIFY (group header click)
 #Include modules\ForegroundFileResolver.ahk
 #Include modules\ForegroundFile.ahk
 #Include modules\FileOperations.ahk
+#Include modules\CrossGroupDrop.ahk
 #Include modules\DropTarget.ahk
 #Include modules\ShellDrag.ahk
 #Include modules\SelfTests.ahk

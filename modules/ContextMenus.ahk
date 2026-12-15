@@ -14,19 +14,23 @@ FileViewNotify(wParam, lParam, msg, hwnd) {
     if code = -184 ; LVN_LINKCLICK
         return HandleFileViewGroupTaskLink(lParam)
     if code = -12 {
-        global InternalReorderMark
+        global InternalReorderMark, DropGroupHighlight
         stage := NumGet(lParam + (A_PtrSize = 8 ? 24 : 12), "uint")
         hasMark := IsObject(InternalReorderMark)
             && InternalReorderMark.Hwnd = hwndFrom
+        hasDrop := IsObject(DropGroupHighlight)
+            && DropGroupHighlight.Hwnd = hwndFrom
         if stage = 2 { ; CDDS_POSTPAINT
             if hasMark
                 DrawInternalReorderMark(lParam)
+            if hasDrop
+                DrawDropGroupHighlight(lParam, hwndFrom)
             return 0
         }
         result := IsTextWorkspace()
             ? DrawTextBlockCard(lParam)
             : DrawPinnedFileLinkIcon(lParam)
-        return stage = 1 && hasMark ? result | 0x10 : result
+        return stage = 1 && (hasMark || hasDrop) ? result | 0x10 : result
     }
 }
 
