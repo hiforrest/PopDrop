@@ -958,14 +958,19 @@ CachedNativePinnedGroupMatchesState(state) {
     ; valid hot view for the overwhelmingly common zero-pinned workspace.
     if expected = 0
         return true
+    breaks := ActivePinnedVisualBreaks()
+    segment := 1
     Loop expected {
-        if NativeListRowGroupId(hwnd, A_Index - 1) != 1
+        if NativeListRowGroupId(hwnd, A_Index - 1) != PinnedNativeGroupId(segment)
             return false
+        if segment <= breaks.Length && A_Index = breaks[segment]
+            segment += 1
     }
-    ; Pinned rows are always the first group. If the very next native row is
-    ; still group 1, the cached control contains more pinned rows than its
-    ; workspace model says it should.
-    if total > expected && NativeListRowGroupId(hwnd, expected) = 1
+    ; Physical continuation groups are still part of the same logical
+    ; pinned region; reject extra native pin rows or obsolete segments.
+    if NativePinnedSegmentCount(hwnd) != breaks.Length + 1
+        return false
+    if total > expected && IsPinnedNativeGroupId(NativeListRowGroupId(hwnd, expected))
         return false
     return true
 }
@@ -1022,6 +1027,7 @@ RememberActiveWorkspaceFileView() {
         ; compare their CONTENT, not their object address.
         PinnedPaths: PinnedPaths.Clone(),
         PinnedSignature: JoinNormalizedPaths(PinnedPaths),
+        PinnedBreakSignature: PinnedBreakSignature(ActivePinnedBreaks()),
         RenderedPinnedPaths: renderedPinned.Paths,
         RenderedPinnedSignature: renderedPinned.Signature,
         RenderedPinnedOwnerValid: renderedPinned.OwnerValid,
@@ -1153,6 +1159,8 @@ ActivateWorkspaceFileView() {
         && state.ConfigFingerprint = CurrentConfigFingerprint
         && HasProp(state, "PinnedSignature")
         && state.PinnedSignature = JoinNormalizedPaths(PinnedPaths)
+        && HasProp(state, "PinnedBreakSignature")
+        && state.PinnedBreakSignature = PinnedBreakSignature(ActivePinnedBreaks())
         && CachedPinnedViewMatchesActiveWorkspace(state)
         && CachedNativePinnedGroupMatchesState(state)
         && HasProp(state, "RenderedScanComplete")
@@ -3652,7 +3660,7 @@ ToggleRecentSidebarFromMenu(*) {
 }
 
 SetViewMode(mode, persist := true) {
-    global ViewMode, FileView
+    global ViewMode, FileView, PinnedPaths
     normalized := StrLower(Trim(mode)) = "list" ? "List" : "Thumbnail"
     if normalized = ViewMode
         return false
@@ -3663,14 +3671,25 @@ SetViewMode(mode, persist := true) {
     try {
         PreviewSuppress("view", true)
         ViewMode := normalized
-        if IsObject(FileView)
+        if IsObject(FileView) {
             ApplyViewMode()
+            if !IsTextWorkspace()
+                && !ApplyPinnedNativeLayout(ActivePinnedVisualBreaks(), PinnedPaths.Length)
+                if !PopulatePanel()
+                    throw Error("无法切换固定项布局。")
+        }
     } catch {
         ViewMode := previous
         if persist
             try AtomicConfigSetValue("General", "ViewMode", previous)
-        if IsObject(FileView)
-            try ApplyViewMode()
+        if IsObject(FileView) {
+            try {
+                ApplyViewMode()
+                if !IsTextWorkspace()
+                    && !ApplyPinnedNativeLayout(ActivePinnedVisualBreaks(), PinnedPaths.Length)
+                    PopulatePanel()
+            }
+        }
         throw
     }
     return true

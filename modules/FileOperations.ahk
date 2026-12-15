@@ -488,7 +488,8 @@ RemoveDeletedPinnedPaths(deletedPaths) {
     for workspace in Workspaces {
         snapshots.Push({
             Workspace: workspace,
-            Paths: workspace.PinnedPaths.Clone()
+            Paths: workspace.PinnedPaths.Clone(),
+            Breaks: WorkspacePinnedBreaks(workspace).Clone()
         })
         remaining := []
         for pinnedPath in workspace.PinnedPaths {
@@ -503,6 +504,8 @@ RemoveDeletedPinnedPaths(deletedPaths) {
                 remaining.Push(pinnedPath)
         }
         if !PathArraysEqual(workspace.PinnedPaths, remaining) {
+            workspace.PinnedBreaks := ProjectPinnedBreaks(workspace.PinnedPaths,
+                WorkspacePinnedBreaks(workspace), remaining)
             workspace.PinnedPaths := remaining
             changed := true
         }
@@ -514,8 +517,10 @@ RemoveDeletedPinnedPaths(deletedPaths) {
         PinnedPaths := active.Value.PinnedPaths
     try SaveAllWorkspacePinnedFiles()
     catch as err {
-        for snapshot in snapshots
+        for snapshot in snapshots {
             snapshot.Workspace.PinnedPaths := snapshot.Paths
+            snapshot.Workspace.PinnedBreaks := snapshot.Breaks
+        }
         active := FindWorkspace(ActiveWorkspaceId, Workspaces)
         if IsObject(active)
             PinnedPaths := active.Value.PinnedPaths
@@ -1027,7 +1032,8 @@ UpdatePinnedPathsAfterMove(mappings, operationContext := 0) {
     for workspace in Workspaces {
         snapshots.Push({
             Workspace: workspace,
-            Paths: workspace.PinnedPaths.Clone()
+            Paths: workspace.PinnedPaths.Clone(),
+            Breaks: WorkspacePinnedBreaks(workspace).Clone()
         })
         updatedPaths := []
         for pinnedPath in workspace.PinnedPaths {
@@ -1043,8 +1049,11 @@ UpdatePinnedPathsAfterMove(mappings, operationContext := 0) {
             } else
                 updatedPaths.Push(pinnedPath)
         }
-        if !PathArraysEqual(workspace.PinnedPaths, updatedPaths)
+        if !PathArraysEqual(workspace.PinnedPaths, updatedPaths) {
+            workspace.PinnedBreaks := ProjectPinnedBreaks(workspace.PinnedPaths,
+                WorkspacePinnedBreaks(workspace), updatedPaths, mappings)
             workspace.PinnedPaths := updatedPaths
+        }
     }
     if !changed
         return
@@ -1053,8 +1062,10 @@ UpdatePinnedPathsAfterMove(mappings, operationContext := 0) {
         PinnedPaths := active.Value.PinnedPaths
     try SaveAllWorkspacePinnedFiles()
     catch as err {
-        for snapshot in snapshots
+        for snapshot in snapshots {
             snapshot.Workspace.PinnedPaths := snapshot.Paths
+            snapshot.Workspace.PinnedBreaks := snapshot.Breaks
+        }
         active := FindWorkspace(ActiveWorkspaceId, Workspaces)
         if IsObject(active)
             PinnedPaths := active.Value.PinnedPaths
@@ -1110,7 +1121,8 @@ WriteAllWorkspacePinnedFilesConfig(tempPath) {
     doc := OpenPopDropConfig(tempPath)
     for workspace in Workspaces
         WritePinnedPathsToDocument(doc,
-            "WorkspacePinned:" workspace.Id, workspace.PinnedPaths, 3)
+            "WorkspacePinned:" workspace.Id, workspace.PinnedPaths, 3,
+            WorkspacePinnedBreaks(workspace))
     doc.SetValue("Workspaces", "PinnedScopeVersion", "1", 3)
     doc.SetValue("General", "ConfigVersion", CONFIG_VERSION, 1)
     doc.Save()

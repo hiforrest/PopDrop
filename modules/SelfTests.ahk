@@ -39,6 +39,7 @@ RunSelfTests(mainHotkeyOnly := false, fileOpenOnly := false) {
         RunNoiseFilterSelfTests()
         RunManualSortSelfTests()
         RunInternalReorderSelfTests()
+        RunPinnedLayoutSelfTests()
         RunWorkspaceSelfTests()
         RunMainHotkeySelfTests()
         RunCacheMaintenanceSelfTests()
@@ -3125,4 +3126,515 @@ FileOpenSelfTestPress(list, row, doubleClick, modifiers, launch, dragging := fal
     FilePointerPreviousClick := 0
     FilePointerGesture.Dragging := dragging
     ProcessFilePointerRelease(list, row, modifiers, launch)
+}
+
+; Ticket 06: the public layout operation returns a complete candidate
+; (paths and boundaries); tests never rely on a particular group ID.
+RunPinnedLayoutSelfTests() {
+    a := "C:\pin\a.txt", b := "C:\pin\b.txt", c := "C:\pin\c.txt"
+    d := "C:\pin\d.txt", e := "C:\pin\e.txt"
+    paths := [a, b, c, d, e]
+    breaks := ChangePinnedLayoutBreak(paths, [], b, true)
+    AssertSelfTest(IsObject(breaks) && JoinArray(breaks, ",") = "2",
+        "换行：在第二项之后插入")
+    breaks := ChangePinnedLayoutBreak(paths, breaks, d, true)
+    AssertSelfTest(IsObject(breaks) && JoinArray(breaks, ",") = "2,4",
+        "换行：多处分隔保留")
+    AssertSelfTest(!IsObject(ChangePinnedLayoutBreak(paths, breaks, b, true))
+        && !IsObject(ChangePinnedLayoutBreak(paths, breaks, e, true)),
+        "换行：重复、末项之后不创建空行")
+    merged := ChangePinnedLayoutBreak(paths, breaks, b, false)
+    AssertSelfTest(IsObject(merged) && JoinArray(merged, ",") = "4",
+        "换行：只删除指定边界")
+    moved := BuildPinnedLayoutMove(paths, breaks, e, a, false)
+    AssertSelfTest(IsObject(moved) && PathArraysEqual(moved.Paths, [e,a,b,c,d])
+        && JoinArray(moved.Breaks, ",") = "3",
+        "换行：第三段移入第一段，清理空的第三段")
+    moved := BuildPinnedLayoutMove(paths, breaks, b, c, true)
+    AssertSelfTest(IsObject(moved) && PathArraysEqual(moved.Paths, [a,c,b,d,e])
+        && JoinArray(moved.Breaks, ",") = "1,4",
+        "换行：拖走段尾图标不携带分隔边界")
+    moved := BuildPinnedLayoutMove(paths, breaks, c, b, true)
+    AssertSelfTest(IsObject(moved) && PathArraysEqual(moved.Paths, paths)
+        && JoinArray(moved.Breaks, ",") = "3,4",
+        "换行：平面顺序相同但跨边界的投放仍有效")
+    AssertSelfTest(!IsObject(BuildPinnedLayoutMove(paths, breaks, a, b, false))
+        && !IsObject(BuildPinnedLayoutMove(paths, breaks, a, a, true)),
+        "换行：同段等价排序和自身不提交")
+    AssertSelfTest(JoinArray(ProjectPinnedBreaks(paths, breaks, [a,c,d,e]), ",")
+        = "1,3", "换行：移除段尾仍保留其所在非空段")
+    AssertSelfTest(JoinArray(ProjectPinnedBreaks(paths, breaks, [a,b,e]), ",")
+        = "2", "换行：移除整段不会形成空行")
+    AssertSelfTest(JoinArray(ProjectPinnedBreaks(paths, breaks,
+        ["C:\pin\new.txt",a,b,c,d,e]), ",") = "3,5",
+        "换行：已有前插固定项操作保留原分隔")
+    AssertSelfTest(JoinArray(ParsePinnedBreaks("4,0,2,2,5,xxx,-1", 5), ",")
+        = "2,4", "换行：损坏或重复边界不影响真实固定项")
+    AssertSelfTest(!ProjectPinnedBreaks(paths, [], [b,a]).Length,
+        "换行：旧配置不产生任何额外分隔")
+    AssertSelfTest(PathArraysEqual(paths, [a,b,c,d,e])
+        && JoinArray(breaks, ",") = "2,4",
+        "换行：候选操作不修改输入")
+    RunPinnedLayoutPersistenceSelfTests(a,b,c,d,e)
+    FileAppend("Ticket 06 固定项换行逻辑与保存：PASS（通过）`n", "*", "UTF-8")
+    RunPinnedLayoutNativeSelfTests()
+    RunPinnedLayoutNativeReorderSelfTests()
+    FileAppend("Ticket 06 原生布局自测：PASS（通过）`n", "*", "UTF-8")
+}
+
+RunPinnedLayoutPersistenceSelfTests(a,b,c,d,e) {
+    global ConfigPath, LoadedConfigStamp, CONFIG_VERSION
+    previousPath := ConfigPath, previousStamp := LoadedConfigStamp
+    directory := A_Temp "\PopDrop-pinned-layout-test-"
+        . DllCall("kernel32\GetCurrentProcessId", "uint") "-" A_TickCount
+    testPath := directory "\config.ini"
+    state := InternalReorderSaveState()
+    previousCritical := A_IsCritical
+    Critical("On")
+    try {
+        DirCreate(directory)
+        FileAppend("; <PopDrop:area 1>`r`n[General]`r`nConfigVersion="
+            . CONFIG_VERSION "`r`n; <PopDrop:area 2>`r`n"
+            . "; <PopDrop:area 3>`r`n[Workspaces]`r`nOrder=files-a,files-b`r`n"
+            . "[Workspace:files-a]`r`nName=A`r`nType=Files`r`n"
+            . "[Workspace:files-b]`r`nName=B`r`nType=Files`r`n"
+            . "[Sources]`r`nOrder=`r`n"
+            . "; <PopDrop:area 4>`r`n; <PopDrop:area 5>`r`n"
+            . "; <PopDrop:area 6>`r`n", testPath, "UTF-16")
+        ConfigPath := testPath
+        LoadedConfigStamp := GetConfigFileStamp()
+        AtomicConfigEdit(WriteWorkspacePinnedOrderConfig.Bind("files-a", [a,b,c,d,e]))
+        AtomicConfigEdit(WriteWorkspacePinnedOrderConfig.Bind("files-b", [a,b,c]))
+        AssertSelfTest(!LoadWorkspacePinnedBreaks("files-a", 5).Length,
+            "换行保存：旧配置默认无分隔")
+        QueueInternalReorderSave("pinned", "files-a", "", [a,b,c,d,e], [2,4])
+        PollInternalReorderSave()
+        QueueInternalReorderSave("pinned", "files-a", "", [c,a,b,d,e], [1,4])
+        QueueInternalReorderSave("pinned", "files-b", "", [a,b,c], [1])
+        AssertSelfTest(FlushInternalReorderSaves(),
+            "换行保存：真实异步事务完成；错误=" state.Error)
+        AssertSelfTest(PathArraysEqual(LoadWorkspacePinnedPaths("files-a"), [c,a,b,d,e])
+            && JoinArray(LoadWorkspacePinnedBreaks("files-a", 5), ",") = "1,4"
+            && JoinArray(LoadWorkspacePinnedBreaks("files-b", 3), ",") = "1",
+            "换行保存：最新顺序与分隔共同提交，工作区相互独立")
+        AtomicConfigEdit(WriteWorkspacePinnedOrderConfig.Bind("files-a", [c,a,b,e]))
+        AssertSelfTest(JoinArray(LoadWorkspacePinnedBreaks("files-a", 4), ",") = "1,3",
+            "换行保存：普通移除操作保留其他分隔")
+        QueueInternalReorderSave("pinned", "files-a", "", [a,c,b,e], [2])
+        FileAppend("; 外部编辑竞争`r`n", testPath, "UTF-16")
+        AssertSelfTest(!FlushInternalReorderSaves() && InternalReorderSaveBusy()
+            && state.Error != "", "换行保存：外部冲突不得确认保存")
+        AssertSelfTest(PathArraysEqual(LoadWorkspacePinnedPaths("files-a"), [c,a,b,e])
+            && JoinArray(LoadWorkspacePinnedBreaks("files-a", 4), ",") = "1,3",
+            "换行保存：失败时原顺序与分隔均不丢失")
+    } finally {
+        if IsObject(state.Job) {
+            DllCall("kernel32\WaitForSingleObject", "ptr", state.Job.Handle,
+                "uint", 15000, "uint")
+            CompleteInternalReorderSave(state)
+        }
+        if !IsObject(state.Job) {
+            state.Pending := Map()
+            state.Baseline := 0
+            state.Error := ""
+            SetTimer(PollInternalReorderSave, 0)
+            try DirDelete(directory, true)
+        }
+        ConfigPath := previousPath
+        LoadedConfigStamp := previousStamp
+        Critical(previousCritical)
+    }
+}
+
+
+RunPinnedLayoutNativeSelfTests() {
+    global FileView, ItemPaths, ItemOpenContexts, GroupDropTargets
+    previousView := FileView, previousPaths := ItemPaths
+    previousContexts := ItemOpenContexts, previousGroups := GroupDropTargets
+    guiObj := Gui("+ToolWindow", "PopDrop 固定项换行自测")
+    images := 0
+    previousCritical := A_IsCritical
+    Critical("On")
+    try {
+        FileView := guiObj.AddListView("w700 h440 Icon +0x100", ["文件"])
+        hwnd := FileView.Hwnd
+        images := IL_Create(1, 1, true)
+        AssertSelfTest(images && IL_Add(images, A_WinDir "\System32\shell32.dll", 1),
+            "换行原生视图：建立测试图标")
+        FileView.SetImageList(images, 0)
+        ItemPaths := Map(), ItemOpenContexts := Map()
+        GroupDropTargets := Map(1, {Type: "Pinned", GroupId: 1})
+        DllCall("user32\SendMessageW", "ptr", hwnd,
+            "uint", 0x109D, "ptr", 1, "ptr", 0, "ptr")
+        InsertListGroup(1, "固定项")
+        InsertListGroup(2, "来源", true)
+        Loop 5 {
+            row := FileView.Add("Icon1", "项目" A_Index)
+            SetListItemGroup(row, 1)
+            ItemPaths[row] := "C:\pin\" A_Index ".txt"
+            ItemOpenContexts[row] := {Area: "Pinned", GroupId: 1}
+        }
+        sourceRow := FileView.Add("Icon1", "来源")
+        SetListItemGroup(sourceRow, 2)
+        ItemOpenContexts[sourceRow] := {Area: "Source", GroupId: 2}
+        DllCall("user32\SendMessageW", "ptr", hwnd, "uint", 0x1035,
+            "ptr", 0, "ptr", (85 << 16) | 85, "ptr")
+        guiObj.Show("NA w720 h460")
+        FileView.Modify(3, "Select Focus")
+        DllCall("user32\UpdateWindow", "ptr", hwnd)
+        wide := ReadPinnedLayoutNativeSample(hwnd, "初始宽视图")
+        AssertSelfTest(PinnedLayoutSampleMatchesRows(wide, [5]),
+            "换行原生视图：宽窗口无分隔时一行")
+        ; Win32 icon spacing is in native pixels; GuiControl.Move dimensions
+        ; are DPI-scaled by AHK. A fixed logical width of 150 therefore need
+        ; not force a wrap. Establish a two-column natural layout on this
+        ; actual HWND before testing the effect of a manual boundary.
+        narrowWidth := FindPinnedLayoutNativeTwoColumnWidth(hwnd, wide)
+        ResizePinnedLayoutNativeTestView(hwnd, wide.Width, wide.Height)
+        restored := ReadPinnedLayoutNativeSample(hwnd, "标定后恢复宽视图")
+        AssertSelfTest(PinnedLayoutSampleMatchesRows(restored, [5]),
+            "换行原生视图：自然换行可随宽度恢复")
+        AssertSelfTest(ApplyPinnedNativeLayout([2,4], 5),
+            "换行原生视图：应用两个分隔")
+        DllCall("user32\UpdateWindow", "ptr", hwnd)
+        twoBreaks := ReadPinnedLayoutNativeSample(hwnd, "两处手动换行：宽视图")
+        AssertSelfTest(PinnedLayoutSampleMatchesRows(twoBreaks, [2,2,1]),
+            "换行原生视图：两个边界实际形成三行")
+        marker := PinnedBreakMarkerRect(2)
+        AssertSelfTest(IsObject(marker) && !IsObject(PinnedBreakMarkerRect(3))
+            && HitTestPinnedBreakMarker(hwnd, marker.Left + 1, marker.Top + 1)
+                = ItemPaths[2], "换行原生视图：标记绘制与命中一致")
+        AssertSelfTest(FileView.GetCount() = 6 && FileView.GetNext() = 3
+            && FileView.GetNext(0, "Focused") = 3
+            && NativeListRowGroupId(hwnd, sourceRow - 1) = 2
+            && IsListGroupCollapsed(hwnd, 2),
+            "换行原生视图：无伪项目、选择与来源不变")
+        AssertSelfTest(ApplyPinnedNativeLayout([3], 5),
+            "换行原生视图：调整边界")
+        DllCall("user32\UpdateWindow", "ptr", hwnd)
+        manualWide := ReadPinnedLayoutNativeSample(hwnd, "第三项后换行：宽视图")
+        AssertSelfTest(PinnedLayoutSampleMatchesRows(manualWide, [3,2])
+            && IsObject(PinnedBreakMarkerRect(3)),
+            "换行原生视图：缩窄前仅第三项后手动换行")
+
+        ; Resize with the boundary already present. Do not reapply groups,
+        ; change icon spacing, or explicitly arrange items after the resize:
+        ; the native control must reflow them as it does in the application.
+        ResizePinnedLayoutNativeTestView(hwnd, narrowWidth, wide.Height)
+        manualNarrow := ReadPinnedLayoutNativeSample(hwnd, "第三项后换行：窄视图")
+        AssertSelfTest(manualNarrow.Width = narrowWidth && manualNarrow.Valid
+            && manualNarrow.Icons[1].Top = manualNarrow.Icons[2].Top
+            && manualNarrow.Icons[1].Top < manualNarrow.Icons[3].Top
+            && manualNarrow.Icons[3].Top < manualNarrow.Icons[4].Top
+            && manualNarrow.Icons[4].Top <= manualNarrow.Icons[5].Top
+            && !IsObject(PinnedBreakMarkerRect(2))
+            && IsObject(PinnedBreakMarkerRect(3)),
+            "换行原生视图：窄窗口自然换行与手动换行共存")
+
+        ResizePinnedLayoutNativeTestView(hwnd, wide.Width, wide.Height)
+        expanded := ReadPinnedLayoutNativeSample(hwnd, "第三项后换行：恢复宽视图")
+        AssertSelfTest(PinnedLayoutSampleMatchesRows(expanded, [3,2])
+            && !IsObject(PinnedBreakMarkerRect(2))
+            && IsObject(PinnedBreakMarkerRect(3)),
+            "换行原生视图：恢复宽度后自然换行消失而手动换行保留")
+        AssertSelfTest(ApplyPinnedNativeLayout([], 5),
+            "换行原生视图：删除最后一个边界")
+        DllCall("user32\UpdateWindow", "ptr", hwnd)
+        cleared := ReadPinnedLayoutNativeSample(hwnd, "删除最后边界：宽视图")
+        AssertSelfTest(PinnedLayoutSampleMatchesRows(cleared, [5])
+            && NativePinnedSegmentCount(hwnd) = 1 && !IsObject(PinnedBreakMarkerRect(3))
+            && FileView.GetCount() = 6 && FileView.Hwnd = hwnd,
+            "换行原生视图：恢复原布局且不重建控件")
+    } finally {
+        guiObj.Destroy()
+        if images
+            IL_Destroy(images)
+        FileView := previousView, ItemPaths := previousPaths
+        ItemOpenContexts := previousContexts, GroupDropTargets := previousGroups
+        Critical(previousCritical)
+    }
+}
+
+
+; Ticket 06 native test fixture only. Use a single Win32 coordinate space for
+; the measured HWND dimensions and subsequent resizes, not AHK GUI units.
+ResizePinnedLayoutNativeTestView(hwnd, width, height) {
+    AssertSelfTest(DllCall("user32\SetWindowPos", "ptr", hwnd, "ptr", 0,
+        "int", 0, "int", 0, "int", width, "int", height,
+        "uint", 0x16, "int"), ; SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+        "换行原生视图：调整测试控件实际尺寸")
+    DllCall("user32\UpdateWindow", "ptr", hwnd)
+}
+
+ReadPinnedLayoutNativeSample(hwnd, phase, count := 5) {
+    windowRect := Buffer(16, 0), clientRect := Buffer(16, 0)
+    AssertSelfTest(DllCall("user32\GetWindowRect", "ptr", hwnd,
+        "ptr", windowRect.Ptr, "int")
+        && DllCall("user32\GetClientRect", "ptr", hwnd,
+            "ptr", clientRect.Ptr, "int"),
+        "换行原生视图：读取测试控件实际尺寸")
+    width := NumGet(windowRect, 8, "int") - NumGet(windowRect, 0, "int")
+    height := NumGet(windowRect, 12, "int") - NumGet(windowRect, 4, "int")
+    clientWidth := NumGet(clientRect, 8, "int")
+    clientHeight := NumGet(clientRect, 12, "int")
+    dpi := DllCall("user32\GetDpiForWindow", "ptr", hwnd, "uint")
+    spacing := DllCall("user32\SendMessageW", "ptr", hwnd, "uint", 0x1033,
+        "ptr", 0, "ptr", 0, "uptr") ; LVM_GETITEMSPACING (large icons)
+    icons := [], positions := [], valid := true
+    Loop count {
+        icon := GetFileViewIconBounds(A_Index)
+        icons.Push(icon)
+        if IsObject(icon) {
+            positions.Push(Format("{}=({},{})/g{}", A_Index,
+                icon.Left, icon.Top, NativeListRowGroupId(hwnd, A_Index - 1)))
+        } else {
+            positions.Push(A_Index "=不可用")
+            valid := false
+        }
+    }
+    FileAppend(Format("换行布局诊断：{}；DPI={}；HWND={}x{}；client={}x{}；spacing={}x{}；{}`n",
+        phase, dpi, width, height, clientWidth, clientHeight,
+        spacing & 0xFFFF, (spacing >> 16) & 0xFFFF,
+        JoinArray(positions, " ")), "*", "UTF-8")
+    return {Width: width, Height: height, Icons: icons, Valid: valid}
+}
+
+; Observe native geometry, not the implementation's group assignment. The
+; expected row sizes are literal test requirements, independent of group IDs.
+PinnedLayoutSampleMatchesRows(sample, rowSizes) {
+    if !sample.Valid
+        return false
+    index := 1
+    previousTop := 0
+    for size in rowSizes {
+        if size < 1 || index + size - 1 > sample.Icons.Length
+            return false
+        top := sample.Icons[index].Top
+        if index > 1 && top <= previousTop
+            return false
+        Loop size {
+            at := index + A_Index - 1
+            if sample.Icons[at].Top != top
+                || (A_Index > 1 && sample.Icons[at].Left <= sample.Icons[at - 1].Left)
+                return false
+        }
+        previousTop := top
+        index += size
+    }
+    return index = sample.Icons.Length + 1
+}
+
+FindPinnedLayoutNativeTwoColumnWidth(hwnd, wide) {
+    ; Measure actual column pitch in the already verified wide row. Search a
+    ; bounded range around 2.5 columns to allow for native margins and
+    ; scrollbars. If natural wrapping cannot be observed, fail, do not skip.
+    pitch := wide.Icons[2].Left - wide.Icons[1].Left
+    AssertSelfTest(pitch > 0, "换行原生视图：实测图标列间距有效")
+    center := Round(pitch * 2.5)
+    step := Max(1, Round(pitch / 8))
+    Loop 17 {
+        offset := A_Index = 1 ? 0
+            : Ceil((A_Index - 1) / 2) * (Mod(A_Index, 2) ? 1 : -1)
+        requested := center + offset * step
+        if requested < 1 || requested >= wide.Width
+            continue
+        ResizePinnedLayoutNativeTestView(hwnd, requested, wide.Height)
+        sample := ReadPinnedLayoutNativeSample(hwnd, "无手动换行：标定 " A_Index)
+        if sample.Width = requested && PinnedLayoutSampleMatchesRows(sample, [2,2,1])
+            && !IsObject(PinnedBreakMarkerRect(2))
+            && !IsObject(PinnedBreakMarkerRect(3)) {
+            FileAppend("换行布局诊断：两列自然换行标定宽度=" sample.Width
+                . "；实测列间距=" pitch "`n", "*", "UTF-8")
+            return sample.Width
+        }
+    }
+    throw Error("测试失败：换行原生视图：未能在实测宽度范围内形成两列自然换行"
+        . "（列间距=" pitch "；请检查上述 DPI、控件尺寸和原生坐标诊断）")
+}
+
+
+; R03: exercise the production placement and row-update seams on a genuine
+; grouped HWND. No simulated result or filesystem/config write is used.
+RunPinnedLayoutNativeReorderSelfTests() {
+    global Panel, FileView, ItemPaths, ItemLabels, ItemKinds, ItemFolderPaths
+    global ItemOpenContexts, GroupDropTargets, Workspaces, ActiveWorkspaceId
+    global PinnedPaths, ViewMode, PanelRenderedWorkspaceId, PanelRenderSignature
+    global PanelRenderedScanRevision, PanelRenderedScanComplete
+    global ThumbnailEnhanceQueue, SelectedFilePaths, DragSourceHwnd
+    global PinnedReorderActive, PinnedReorderPath, InternalReorderIndex
+    previous := [Panel, FileView, ItemPaths, ItemLabels, ItemKinds, ItemFolderPaths,
+        ItemOpenContexts, GroupDropTargets, Workspaces, ActiveWorkspaceId,
+        PinnedPaths, ViewMode, PanelRenderedWorkspaceId, PanelRenderSignature,
+        PanelRenderedScanRevision, PanelRenderedScanComplete,
+        ThumbnailEnhanceQueue, SelectedFilePaths, DragSourceHwnd,
+        PinnedReorderActive, PinnedReorderPath, InternalReorderIndex]
+    guiObj := Gui("+ToolWindow", "PopDrop 固定项连续跨行排序自测")
+    images := 0
+    previousCritical := A_IsCritical
+    Critical("On")
+    try {
+        Panel := guiObj
+        FileView := guiObj.AddListView("w700 h440 Icon +0x100", ["文件", "时间"])
+        hwnd := FileView.Hwnd
+        images := IL_Create(1, 1, true)
+        AssertSelfTest(images && IL_Add(images, A_WinDir "\System32\shell32.dll", 1),
+            "连续排序：建立真实原生图标列表")
+        FileView.SetImageList(images, 0)
+        ItemPaths := Map(), ItemLabels := Map(), ItemKinds := Map()
+        ItemFolderPaths := Map(), ItemOpenContexts := Map()
+        ThumbnailEnhanceQueue := [], SelectedFilePaths := []
+        ActiveWorkspaceId := "pinned-layout-r03"
+        PanelRenderedWorkspaceId := ActiveWorkspaceId
+        ViewMode := "Thumbnail"
+        a := "C:\pin\a.txt", b := "C:\pin\b.txt", c := "C:\pin\c.txt"
+        d := "C:\pin\d.txt", e := "C:\pin\e.txt", f := "C:\pin\f.txt"
+        PinnedPaths := [a,b,c,d,e,f]
+        workspace := {Id: ActiveWorkspaceId, Type: "Files",
+            PinnedPaths: PinnedPaths, PinnedBreaks: [3,5]}
+        Workspaces := [workspace]
+        GroupDropTargets := Map(1, {Type: "Pinned", GroupId: 1,
+            WorkspaceId: ActiveWorkspaceId})
+        DllCall("user32\SendMessageW", "ptr", hwnd,
+            "uint", 0x109D, "ptr", 1, "ptr", 0, "ptr")
+        InsertListGroup(1, "固定项")
+        InsertListGroup(2, "来源", true)
+        for path in PinnedPaths {
+            label := GetFileName(path)
+            row := FileView.Add("Icon1", label, "固定")
+            SetListItemGroup(row, 1)
+            ItemPaths[row] := path, ItemLabels[row] := label, ItemKinds[row] := "File"
+            ItemOpenContexts[row] := {Area: "Pinned", GroupId: 1,
+                WorkspaceId: ActiveWorkspaceId}
+        }
+        sourceRow := FileView.Add("Icon1", "来源项目", "不变")
+        SetListItemGroup(sourceRow, 2)
+        ItemOpenContexts[sourceRow] := {Area: "Source", GroupId: 2,
+            WorkspaceId: ActiveWorkspaceId}
+        DllCall("user32\SendMessageW", "ptr", hwnd, "uint", 0x1035,
+            "ptr", 0, "ptr", (85 << 16) | 85, "ptr")
+        guiObj.Show("NA w720 h460")
+        AssertSelfTest(ApplyPinnedNativeLayout(workspace.PinnedBreaks, 6),
+            "连续排序：建立 3/2/1 布局")
+        DllCall("user32\UpdateWindow", "ptr", hwnd)
+        PanelRenderSignature := ComputePanelRenderSignature()
+        AssertPinnedNativeReorderFrame(hwnd, [a,b,c,d,e,f], [3,2,1], [3,5], "初始")
+
+        ; The reported gesture: move the second icon before the sole third-row
+        ; icon. The middle row must remain D,E (not E,D).
+        FileView.Modify(2, "Select Focus")
+        ApplyPinnedNativeTestDrop(workspace, b, 6, false,
+            [a,c,d,e,b,f], [2,4], "首行拖入第三行")
+        AssertPinnedNativeReorderFrame(hwnd, [a,c,d,e,b,f], [2,2,2], [2,4],
+            "首行拖入第三行")
+        AssertSelfTest(FileView.GetNext(0) = 5 && FileView.GetNext(0,"F") = 5,
+            "连续排序：选择与焦点跟随 B")
+
+        ApplyPinnedNativeTestDrop(workspace, d, 4, true,
+            [a,c,e,d,b,f], [2,4], "第二行交换")
+        AssertPinnedNativeReorderFrame(hwnd, [a,c,e,d,b,f], [2,2,2], [2,4], "第二行交换")
+        ApplyPinnedNativeTestDrop(workspace, f, 5, false,
+            [a,c,e,d,f,b], [2,4], "第三行交换")
+        AssertPinnedNativeReorderFrame(hwnd, [a,c,e,d,f,b], [2,2,2], [2,4], "第三行交换")
+        ApplyPinnedNativeTestDrop(workspace, f, 1, false,
+            [f,a,c,e,d,b], [3,5], "第三行拖回首行")
+        AssertPinnedNativeReorderFrame(hwnd, [f,a,c,e,d,b], [3,2,1], [3,5], "第三行拖回首行")
+        ; Flat order is identical, but the drop changes membership at a boundary.
+        ApplyPinnedNativeTestDrop(workspace, e, 3, true,
+            [f,a,c,e,d,b], [4,5], "仅边界变化")
+        AssertPinnedNativeReorderFrame(hwnd, [f,a,c,e,d,b], [4,1,1], [4,5], "仅边界变化")
+        ApplyPinnedNativeTestDrop(workspace, d, 6, false,
+            [f,a,c,e,d,b], [4], "清理空中间段")
+        AssertPinnedNativeReorderFrame(hwnd, [f,a,c,e,d,b], [4,2], [4], "清理空中间段")
+        AssertSelfTest(FileView.GetCount() = 7 && FileView.Hwnd = hwnd
+            && NativeListRowGroupId(hwnd, sourceRow - 1) = 2
+            && FileView.GetText(sourceRow,1) = "来源项目"
+            && IsListGroupCollapsed(hwnd,2),
+            "连续排序：原控件、无关来源及折叠状态不变")
+        FileAppend("Ticket 06 连续跨行及行内原生排序：PASS（通过）`n", "*", "UTF-8")
+    } finally {
+        ResetInternalReorderFeedback()
+        guiObj.Destroy()
+        if images
+            IL_Destroy(images)
+        Panel := previous[1], FileView := previous[2], ItemPaths := previous[3]
+        ItemLabels := previous[4], ItemKinds := previous[5], ItemFolderPaths := previous[6]
+        ItemOpenContexts := previous[7], GroupDropTargets := previous[8]
+        Workspaces := previous[9], ActiveWorkspaceId := previous[10]
+        PinnedPaths := previous[11], ViewMode := previous[12]
+        PanelRenderedWorkspaceId := previous[13], PanelRenderSignature := previous[14]
+        PanelRenderedScanRevision := previous[15], PanelRenderedScanComplete := previous[16]
+        ThumbnailEnhanceQueue := previous[17], SelectedFilePaths := previous[18]
+        DragSourceHwnd := previous[19], PinnedReorderActive := previous[20]
+        PinnedReorderPath := previous[21], InternalReorderIndex := previous[22]
+        Critical(previousCritical)
+    }
+}
+
+ApplyPinnedNativeTestDrop(workspace, sourcePath, targetRow, after, expected, breaks, phase) {
+    global FileView, ItemPaths, DragSourceHwnd, PinnedReorderActive, PinnedReorderPath
+    global PinnedPaths, InternalReorderMark
+    hwnd := FileView.Hwnd
+    bounds := GetListItemBounds(hwnd, targetRow)
+    AssertSelfTest(IsObject(bounds), phase "：目标矩形")
+    x := after ? bounds.Right - 2 : bounds.Left + 2
+    y := Floor((bounds.Top + bounds.Bottom) / 2)
+    targetPath := ItemPaths[targetRow]
+    DragSourceHwnd := hwnd, PinnedReorderActive := true, PinnedReorderPath := sourcePath
+    try {
+        ; Feedback and release use the same resolver. Verify both at an actual
+        ; target coordinate, without moving the physical mouse or using OLE.
+        UpdateInternalReorderFeedback(hwnd, x, y)
+        target := ResolveInternalReorderPlacement(hwnd, x, y)
+        AssertSelfTest(IsObject(InternalReorderMark) && IsObject(target)
+            && PathsEqual(target.Path, targetPath) && target.After = after,
+            phase "：插入线与释放落点一致")
+        candidate := BuildPinnedLayoutMove(PinnedPaths, workspace.PinnedBreaks,
+            sourcePath, target.Path, target.After)
+        AssertSelfTest(IsObject(candidate) && PathArraysEqual(candidate.Paths, expected)
+            && JoinArray(candidate.Breaks,",") = JoinArray(breaks,","),
+            phase "：候选顺序和边界")
+    } finally {
+        PinnedReorderActive := false, PinnedReorderPath := ""
+        ResetInternalReorderFeedback()
+    }
+    workspace.PinnedBreaks := candidate.Breaks
+    RestoreActivePinnedPaths(candidate.Paths)
+    AssertSelfTest(ApplyInternalReorderLocalView("pinned", "", candidate.Paths),
+        phase "：局部原生更新成功，不允许整面板重建")
+    DllCall("user32\UpdateWindow", "ptr", hwnd)
+}
+
+AssertPinnedNativeReorderFrame(hwnd, expected, rowSizes, breaks, phase) {
+    global FileView, ItemPaths, ItemOpenContexts
+    sample := ReadPinnedLayoutNativeSample(hwnd, phase, expected.Length)
+    AssertSelfTest(PinnedLayoutSampleMatchesRows(sample, rowSizes),
+        phase "：实际图标顺序及行尾位置")
+    for row, path in expected {
+        icon := sample.Icons[row]
+        x := Floor((icon.Left + icon.Right) / 2)
+        y := Floor((icon.Top + icon.Bottom) / 2)
+        screen := ClientToScreenPoint(hwnd, x, y)
+        drop := ResolveDropTarget(screen.X, screen.Y)
+        AssertSelfTest(PathsEqual(ItemPaths[row], path)
+            && FileView.GetText(row,1) = GetFileName(path)
+            && ItemOpenContexts[row].GroupId = 1
+            && NativeListRowGroupId(hwnd,row-1)
+                = PinnedNativeGroupId(PinnedSegmentForIndex(row,breaks))
+            && HitTestListRow(hwnd,x,y) = row
+            && HitTestPinnedReorderRow(hwnd,x,y) = row
+            && ShouldContinuePinnedReorder(drop) && drop.GroupId = 1,
+            phase "：项目、原生位置及投放身份一致，行=" row)
+        hasBreak := false
+        for boundary in breaks {
+            if boundary = row
+                hasBreak := true
+        }
+        marker := PinnedBreakMarkerRect(row)
+        AssertSelfTest(IsObject(marker) = hasBreak,
+            phase "：仅在实际边界绘制标识，行=" row)
+        if hasBreak
+            AssertSelfTest(PathsEqual(HitTestPinnedBreakMarker(hwnd,
+                marker.Left+1, marker.Top+1), path),
+                phase "：换行标识命中正确项目，行=" row)
+    }
 }

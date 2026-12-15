@@ -106,7 +106,9 @@ isMainHotkeySelfTest := A_Args.Length && A_Args[1] = "--self-test-main-hotkey"
 isInternalReorderSelfTest := A_Args.Length
     && A_Args[1] = "--self-test-internal-reorder"
 isFileOpenSelfTest := A_Args.Length && A_Args[1] = "--self-test-file-open"
+isPinnedLayoutSelfTest := A_Args.Length && A_Args[1] = "--self-test-pinned-layout"
 isSelfTest := isMainHotkeySelfTest || isInternalReorderSelfTest || isFileOpenSelfTest
+    || isPinnedLayoutSelfTest
     || (A_Args.Length && A_Args[1] = "--self-test")
 
 if A_Args.Length >= 3 && A_Args[1] = "--thumbnail-cache-worker" {
@@ -666,7 +668,13 @@ global MAIN_HOTKEY_WAKE_MESSAGE := 0x8033
 if isSelfTest {
     if isInternalReorderSelfTest
         RunInternalReorderDiagnosticSuite()
-    else
+    else if isPinnedLayoutSelfTest {
+        try RunPinnedLayoutSelfTests()
+        catch as err {
+            FileAppend("Ticket 06：FAIL（不通过）：" err.Message "`n", "*", "UTF-8")
+            ExitApp(1)
+        }
+    } else
         RunSelfTests(isMainHotkeySelfTest, isFileOpenSelfTest)
     ExitApp(0)
 }
@@ -743,6 +751,7 @@ OnMessage(0x004E, FileViewNotify)         ; WM_NOTIFY (group header click)
 #Include modules\ItemActions.ahk
 #Include modules\ContextMenus.ahk
 #Include modules\PointerInput.ahk
+#Include modules\PinnedLayout.ahk
 #Include modules\InternalReorderSave.ahk
 #Include modules\ForegroundFileResolver.ahk
 #Include modules\ForegroundFile.ahk

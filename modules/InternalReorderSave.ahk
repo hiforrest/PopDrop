@@ -36,7 +36,7 @@ RefreshInternalReorderSaveStatus() {
     return true
 }
 
-QueueInternalReorderSave(kind, id, root, order) {
+QueueInternalReorderSave(kind, id, root, order, breaks := unset) {
     global ConfigPath, LoadedConfigStamp
     state := InternalReorderSaveState()
     if !InternalReorderSaveBusy() {
@@ -50,7 +50,10 @@ QueueInternalReorderSave(kind, id, root, order) {
     ; Each logical section retains only its latest desired sequence.
     ; The immutable in-flight batch is never mutated by another gesture.
     key := kind ":" StrLower(id)
-    state.Pending[key] := {Kind: kind, Id: id, Root: root, Order: order.Clone()}
+    record := {Kind: kind, Id: id, Root: root, Order: order.Clone()}
+    if kind = "pinned"
+        record.Breaks := IsSet(breaks) ? breaks.Clone() : []
+    state.Pending[key] := record
     RefreshInternalReorderSaveStatus()
     if state.Error = "" && !IsObject(state.Job)
         SetTimer(PollInternalReorderSave, -1)
@@ -64,6 +67,8 @@ WriteInternalReorderRequest(directory, batch, baseline, configPath) {
             . record.Order.Length "`n"
         for path in record.Order
             payload .= path "`n"
+        if record.Kind = "pinned"
+            payload .= (record.Breaks.Length ? PinnedBreakSignature(record.Breaks) : "-") "`n"
     }
     FileAppend(payload, directory "\request.txt", "UTF-16")
     file := FileOpen(directory "\baseline.bin", "w", "CP0")
@@ -291,7 +296,19 @@ ReadInternalReorderRequest(requestPath) {
                 throw Error("排序保存请求含空路径")
             order.Push(path)
         }
-        batch.Push({Kind: kind, Id: id, Root: root, Order: order})
+        record := {Kind: kind, Id: id, Root: root, Order: order}
+        if kind = "pinned" {
+            if cursor > lines.Length
+                throw Error("固定项排序请求缺少换行字段")
+            raw := lines[cursor]
+            cursor += 1
+            if raw = "-"
+                raw := ""
+            record.Breaks := ParsePinnedBreaks(raw, order.Length)
+            if raw != PinnedBreakSignature(record.Breaks)
+                throw Error("固定项排序请求含无效换行字段")
+        }
+        batch.Push(record)
     }
     if cursor != lines.Length + 1
         && !(cursor = lines.Length && lines[cursor] = "")
@@ -303,7 +320,8 @@ WriteInternalReorderBatch(batch, tempPath) {
     ; Reuse the three existing config section writers and their format rules.
     for record in batch {
         if record.Kind = "pinned"
-            WriteWorkspacePinnedOrderConfig(record.Id, record.Order, tempPath)
+            WriteWorkspacePinnedOrderConfig(record.Id, record.Order, tempPath,
+                record.Breaks)
         else if record.Kind = "manual"
             WriteManualSourceOrder(record.Id, record.Root, record.Order, tempPath)
         else

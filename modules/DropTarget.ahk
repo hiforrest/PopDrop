@@ -630,7 +630,7 @@ HasVisibleHittablePinnedDropTarget(workspaceId) {
         if HasProp(descriptor, "WorkspaceId")
             && StrLower(descriptor.WorkspaceId) != StrLower(workspaceId)
             continue
-        rect := GetListGroupRect(FileView.Hwnd, groupId)
+        rect := GetLogicalDropGroupRect(FileView.Hwnd, groupId)
         if IsObject(rect) && rect.Right > 0 && rect.Bottom > 0
             && rect.Left < clientRight && rect.Top < clientBottom
             return true
@@ -1201,7 +1201,12 @@ ResolveDropTarget(screenX, screenY) {
         && ScreenPointInWindow(FileView.Hwnd, screenX, screenY) {
         point := ScreenToClientPoint(FileView.Hwnd, screenX, screenY)
         row := HitTestListRow(FileView.Hwnd, point.X, point.Y)
-        if row && ItemOpenContexts.Has(row) {
+        segmentedPins := GroupDropTargets.Has(1)
+            && HasProp(GroupDropTargets[1], "NativeSegmentCount")
+            && GroupDropTargets[1].NativeSegmentCount > 1
+        if row && ItemOpenContexts.Has(row)
+            && (!segmentedPins || PointInListRect(point.X, point.Y,
+                GetListItemBounds(FileView.Hwnd, row))) {
             context := ItemOpenContexts[row]
             if HasProp(context, "GroupId")
                 && GroupDropTargets.Has(context.GroupId)
@@ -1209,7 +1214,7 @@ ResolveDropTarget(screenX, screenY) {
                     GroupDropTargets[context.GroupId])
         }
         for groupId, descriptor in GroupDropTargets {
-            rect := GetListGroupRect(FileView.Hwnd, groupId)
+            rect := GetLogicalDropGroupRect(FileView.Hwnd, groupId)
             if IsObject(rect)
                 && point.X >= rect.Left && point.X < rect.Right
                 && point.Y >= rect.Top && point.Y < rect.Bottom
@@ -1516,7 +1521,7 @@ SetDropGroupHighlight(groupId) {
     next := 0
     if groupId && IsObject(FileView) {
         hwnd := FileView.Hwnd
-        rect := GetListGroupRect(hwnd, groupId)
+        rect := GetLogicalDropGroupRect(hwnd, groupId)
         if IsObject(rect) {
             rect.Hwnd := hwnd
             rect.GroupId := groupId
@@ -1535,7 +1540,7 @@ SetDropGroupHighlight(groupId) {
         InvalidateInternalReorderMark(previous)
         ; Native scrolling can move the old group between DragOver events.
         if DllCall("user32\IsWindow", "ptr", previous.Hwnd, "int") {
-            rect := GetListGroupRect(previous.Hwnd, previous.GroupId)
+            rect := GetLogicalDropGroupRect(previous.Hwnd, previous.GroupId)
             if IsObject(rect) {
                 rect.Hwnd := previous.Hwnd
                 InvalidateInternalReorderMark(rect)
@@ -1554,7 +1559,7 @@ DrawDropGroupHighlight(customDraw, hwnd) {
     mark := DropGroupHighlight
     if !IsObject(mark) || mark.Hwnd != hwnd
         return
-    rect := GetListGroupRect(hwnd, mark.GroupId)
+    rect := GetLogicalDropGroupRect(hwnd, mark.GroupId)
     if !IsObject(rect)
         return
     rect.Hwnd := hwnd
@@ -1922,7 +1927,7 @@ WriteDroppedPinnedPaths(workspaceId, workspaceType, paths, result,
     merged := additions.Clone()
     for path in existing
         merged.Push(path)
-    WritePinnedPathsToDocument(doc, pinnedSection, merged, 3)
+    result.Breaks := WritePinnedPathsToDocument(doc, pinnedSection, merged, 3)
     doc.SetValue("Workspaces", "PinnedScopeVersion", "1", 3)
     doc.SetValue("General", "ConfigVersion", CONFIG_VERSION, 1)
     doc.Save()
@@ -1963,8 +1968,10 @@ PinDroppedItemsToWorkspace(paths, workspaceId, workspaceType := "Files") {
     }
     if result.Added {
         found := FindWorkspace(workspaceId, Workspaces)
-        if IsObject(found)
+        if IsObject(found) {
             found.Value.PinnedPaths := result.AllPaths.Clone()
+            found.Value.PinnedBreaks := result.Breaks
+        }
         if StrLower(ActiveWorkspaceId) = StrLower(workspaceId) {
             PinnedPaths := result.AllPaths.Clone()
             if IsObject(found)

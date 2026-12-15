@@ -9,6 +9,8 @@
 - 热视图、扫描快照及运行时索引的维护不得绕过可靠提交，也不得以过期结果覆盖新顺序；局部更新失败时允许安全回退。
 
 适用范围仅为既有三类合法同区域排序，不改变跨栏文件传输或其他设置保存的产品规则。
+Ticket 06 将固定项的候选扩展为路径顺序与手动换行边界的整体，并使插入、删除边界复用相同
+保存事务；原有确认与失败恢复规则不变。见 [ADR 0004](0004-pinned-layout-break-boundaries.md)。
 实现约束见 [工作区热视图](../../HOT_WORKSPACE_VIEWS.md)、
 [工作区内容完整性](../../WORKSPACE_CONTENT_INTEGRITY.md) 和
 [Ticket 02](../../.scratch/popdrop-i1/issues/02-internal-reorder-feedback-and-speed.md)。

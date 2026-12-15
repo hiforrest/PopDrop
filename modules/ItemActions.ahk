@@ -1029,24 +1029,33 @@ PrependPinnedPaths(paths) {
 }
 
 SavePinnedFiles() {
+    global Workspaces, ActiveWorkspaceId
     SyncActiveWorkspacePinnedState()
-    AtomicConfigEdit(WritePinnedFilesConfig)
+    result := {}
+    AtomicConfigEdit(WritePinnedFilesConfig.Bind(result))
+    found := FindWorkspace(ActiveWorkspaceId, Workspaces)
+    if IsObject(found)
+        found.Value.PinnedBreaks := result.Breaks
     RefreshScanAfterPinnedChange()
 }
 
-WritePinnedFilesConfig(tempPath) {
+WritePinnedFilesConfig(result, tempPath) {
     global PinnedPaths, ActiveWorkspaceId
-    WriteWorkspacePinnedOrderConfig(ActiveWorkspaceId, PinnedPaths, tempPath)
+    result.Breaks := WriteWorkspacePinnedOrderConfig(
+        ActiveWorkspaceId, PinnedPaths, tempPath)
 }
 
-WriteWorkspacePinnedOrderConfig(workspaceId, paths, tempPath) {
+WriteWorkspacePinnedOrderConfig(workspaceId, paths, tempPath, breaks := unset) {
     global CONFIG_VERSION
     doc := OpenPopDropConfig(tempPath)
-    WritePinnedPathsToDocument(doc,
-        "WorkspacePinned:" workspaceId, paths, 3)
+    savedBreaks := IsSet(breaks)
+        ? WritePinnedPathsToDocument(doc, "WorkspacePinned:" workspaceId,
+            paths, 3, breaks)
+        : WritePinnedPathsToDocument(doc, "WorkspacePinned:" workspaceId, paths, 3)
     doc.SetValue("Workspaces", "PinnedScopeVersion", "1", 3)
     doc.SetValue("General", "ConfigVersion", CONFIG_VERSION, 1)
     doc.Save()
+    return savedBreaks
 }
 
 SyncActiveWorkspacePinnedState() {

@@ -34,6 +34,7 @@ config - 1.ini
 config.example.ini
 config.example.utf8.ini
 ConfigDocument.ahk
+CONTEXT.md
 data\text-blocks\usage.ini
 deliverable-sha256.txt
 DELIVERY_NOTES.md
@@ -48,6 +49,7 @@ dev_doc\SOURCE_MANAGEMENT_TEST_REPORT.md
 docs\adr\0001-decouple-internal-reorder-view-and-persistence.md
 docs\adr\0002-decouple-cross-group-drop-feedback-and-file-operation.md
 docs\adr\0003-scope-settings-commit-and-runtime-application.md
+docs\adr\0004-pinned-layout-break-boundaries.md
 DROP_DIAGNOSTIC_README.txt
 ExternalDrop.ahk
 FileManager.ahk
@@ -71,6 +73,7 @@ modules\MainHotkey.ahk
 modules\OpenApps.ahk
 modules\PanelDialogs.ahk
 modules\PanelUi.ahk
+modules\PinnedLayout.ahk
 modules\PointerInput.ahk
 modules\RuntimeIndex.ahk
 modules\ScanCache.ahk
