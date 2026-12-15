@@ -248,7 +248,8 @@ ApplyFileViewGroupSpacing(hwnd) {
     return true
 }
 
-SyncWorkspaceControls(forceTabRebuild := true, updateTypeUi := true) {
+SyncWorkspaceControls(forceTabRebuild := true, updateTypeUi := true,
+    updateSettings := true) {
     global WorkspaceTabs, WorkspaceTabIds, WorkspaceMoreButton
     global WorkspaceMoreMenu, WorkspaceOverflowIds
     global WORKSPACE_VISIBLE_TAB_LIMIT
@@ -297,7 +298,7 @@ SyncWorkspaceControls(forceTabRebuild := true, updateTypeUi := true) {
         if names.Length && WorkspaceTabs.Value != selected
             WorkspaceTabs.Choose(selected)
     }
-    if IsObject(SettingsController)
+    if updateSettings && IsObject(SettingsController)
         try RefreshSettingsWorkspaceControls(SettingsController)
     if updateTypeUi
         UpdateWorkspaceTypeUi()
@@ -536,6 +537,9 @@ RequestActivateWorkspace(workspaceId, origin := "main") {
 }
 
 ActivateWorkspace(workspaceId, mainHotkeyAction := 0) {
+    global SettingsCommitInProgress
+    if SettingsCommitInProgress
+        return false
     global MainHotkeyInput
     global ActiveWorkspaceId, ActiveWorkspaceType
     global PanelVisible, StatusKind, FileView
@@ -2024,7 +2028,7 @@ RequestExitPopDrop(*) {
         ExitApp()
 }
 
-InstallHotkey(newHotkey) {
+InstallHotkey(newHotkey, strict := false) {
     global ActiveHotkey, ActiveHotkeyRelease, ConfiguredHotkey
     global MainHotkeyInput
     if newHotkey = ActiveHotkey
@@ -2036,11 +2040,17 @@ InstallHotkey(newHotkey) {
             try Hotkey(MainHotkeyDownName(ActiveHotkey), "Off")
         if ActiveHotkeyRelease != ""
             try Hotkey(ActiveHotkeyRelease, "Off")
+        if strict {
+            ActiveHotkey := ""
+            ActiveHotkeyRelease := ""
+        }
         try {
             ActiveHotkeyRelease := InstallMainHotkeyBindings(newHotkey,
                 MainHotkeyInput, CanMainHotkeyOpenText,
                 QueueMainHotkeyAction)
         } catch as err {
+            if strict
+                throw err
             ShowPanelMsgBox("快捷键配置无效：" newHotkey "`n已改用 F2。`n`n" err.Message,
                 "PopDrop", "Icon!")
             newHotkey := "F2"
@@ -2088,8 +2098,8 @@ WakeMainHotkeyAction(wParam, lParam, msg, hwnd) {
 }
 
 MainHotkeyBackgroundPollDeferred() {
-    global MainHotkeyInput, MainHotkeyActionRunning
-    return MainHotkeyActionRunning
+    global MainHotkeyInput, MainHotkeyActionRunning, SettingsCommitInProgress
+    return SettingsCommitInProgress || MainHotkeyActionRunning
         || MainHotkeyInput.NeedsForegroundPriority(MainHotkeyClock())
 }
 
@@ -2466,12 +2476,14 @@ ActivateMainHotkeyWorkspaceTarget(targetId, action) {
     return ActivateWorkspace(targetId, action)
 }
 
-InstallWorkspaceHotkeys() {
+InstallWorkspaceHotkeys(strict := false) {
     global ActiveWorkspaceHotkeys, Workspaces, ConfiguredHotkey, ActiveHotkey
     global WorkspaceHotkeyPressed
     ; Workspace activation reloads config synchronously. Do not tear down and
     ; recreate the hotkey whose callback is still processing this key press.
     if WorkspaceHotkeyPressed.Count {
+        if strict
+            throw Error("工作区快捷键尚未释放，请释放后重试。")
         SetTimer(InstallWorkspaceHotkeysAfterRelease, -20)
         return
     }
@@ -2490,6 +2502,9 @@ InstallWorkspaceHotkeys() {
             Hotkey(hotkeyName,
                 HandleWorkspaceHotkey.Bind(workspace.Id, hotkeyName), "On")
             ActiveWorkspaceHotkeys[hotkeyName] := workspace.Id
+        } catch as err {
+            if strict
+                throw err
         }
     }
 }
@@ -2504,7 +2519,9 @@ InstallWorkspaceHotkeysAfterRelease() {
 }
 
 HandleWorkspaceHotkey(workspaceId, hotkeyName, *) {
-    global WorkspaceHotkeyPressed, WorkspaceHotkeyLastDispatch
+    global WorkspaceHotkeyPressed, WorkspaceHotkeyLastDispatch, SettingsCommitInProgress
+    if SettingsCommitInProgress
+        return
     key := StrLower(Trim(hotkeyName))
     baseKey := MainHotkeyBaseKey(hotkeyName)
     now := A_TickCount

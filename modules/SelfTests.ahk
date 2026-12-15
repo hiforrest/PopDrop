@@ -588,7 +588,7 @@ RunWorkspacePersistenceSelfTests() {
     ; Use a large enough document to exercise the repeated-layout hot path.
     original := "; <PopDrop:area 1>`r`n[General]`r`n"
         . "ConfigVersion=" CONFIG_VERSION "`r`n"
-        . "LastFileWorkspaceId=files-a`r`n; 人工注释`r`nUnknown=a=b`r`n"
+        . "LastFileWorkspaceId=files-a`r`nThumbnailSize=96`r`n; 人工注释`r`nUnknown=a=b`r`n"
         . "; <PopDrop:area 2>`r`n; <PopDrop:area 3>`r`n"
         . "[Workspaces]`r`nOrder=files-a,files-b,text-a`r`nActive=files-a`r`n"
         . "[Workspace:files-a]`r`nName=文件`r`nType=Files`r`n"
@@ -630,6 +630,8 @@ RunWorkspacePersistenceSelfTests() {
             "LastFileWorkspaceId=files-b")
         AssertSelfTest(FileRead(testPath, "UTF-16") == expected,
             "最近 Files 与当前工作区一起提交，其他数据不变")
+
+        RunSettingsTransactionSelfTests(testPath, expected)
 
         ; A concurrent external edit must not be overwritten by a stale
         ; private transaction copy. This deliberately changes the fixture,
@@ -676,7 +678,92 @@ RunWorkspacePersistenceSelfTests() {
         ConfigPath := previousPath
         LoadedConfigStamp := previousStamp
         try FileDelete(testPath)
+        try FileDelete(testPath ".bak")
     }
+}
+
+RunSettingsTransactionSelfTests(testPath, expected) {
+    ; Exercise actual atomic file commits with a temporary repository fixture.
+    ; No GUI, user settings or real startup shortcut is touched.
+    before := FileRead(testPath, "RAW")
+    oldIds := ["files-a", "files-b", "text-a"]
+    newIds := ["files-b", "files-a", "text-a"]
+    workspaces := [{Id: "files-a", Pins: ["a"]},
+        {Id: "files-b", Pins: ["b"]}, {Id: "text-a", Pins: ["text"]}]
+    reordered := SettingsReorderedWorkspaces(workspaces, newIds)
+    AssertSelfTest(reordered[1].Id = "files-b"
+        && ObjPtr(reordered[1]) = ObjPtr(workspaces[2])
+        && reordered[3].Pins[1] = "text",
+        "调整工作区顺序保留稳定 ID 及原内容对象")
+    SettingsCommitTransaction(WriteSettingsWorkspaceOrder.Bind(oldIds, newIds),
+        () => true, () => true)
+    changed := StrReplace(expected, "Order=files-a,files-b,text-a",
+        "Order=files-b,files-a,text-a")
+    AssertSelfTest(FileRead(testPath, "UTF-16") == changed,
+        "工作区顺序即时保存仅修改 Order，保留 Active、最近 Files 及未知数据")
+    SettingsCommitTransaction(WriteSettingsWorkspaceOrder.Bind(newIds, oldIds),
+        () => true, () => true)
+    AssertSelfTest(BuffersEqual(before, FileRead(testPath, "RAW")),
+        "连续排序恢复原文件字节")
+    rejected := false
+    try SettingsCommitTransaction(
+        WriteSettingsWorkspaceOrder.Bind(oldIds, ["files-a", "files-a", "text-a"]),
+        () => true, () => true)
+    catch
+        rejected := true
+    AssertSelfTest(rejected && BuffersEqual(before, FileRead(testPath, "RAW")),
+        "拒绝重复工作区 ID，不修改已保存配置")
+
+    baseline := Map("ThumbnailSize",
+        {Section: "General", Key: "ThumbnailSize", Value: 96})
+    same := Map("ThumbnailSize",
+        {Section: "General", Key: "ThumbnailSize", Value: "96"})
+    next := Map("ThumbnailSize",
+        {Section: "General", Key: "ThumbnailSize", Value: "97"})
+    AssertSelfTest(SettingsChangedEntries(baseline, same).Count = 0,
+        "相同数值的控件文本不产生配置写入")
+    delta := SettingsChangedEntries(baseline, next)
+    SettingsCommitTransaction(WriteSettingsGeneralChanges.Bind(delta),
+        () => true, () => true)
+    AssertSelfTest(FileRead(testPath, "UTF-16")
+        == StrReplace(expected, "ThumbnailSize=96", "ThumbnailSize=97"),
+        "普通展示设置仅写入被修改的键")
+    SettingsCommitTransaction(WriteSettingsGeneralChanges.Bind(baseline),
+        () => true, () => true)
+    AssertSelfTest(BuffersEqual(before, FileRead(testPath, "RAW")),
+        "普通设置恢复原值后保持其他数据")
+
+    state := {Applied: false, Restored: false}
+    rejected := false
+    try SettingsCommitTransaction(
+        SettingsSelfTestWriteFailure.Bind(oldIds, newIds),
+        () => state.Applied := true, () => state.Restored := true)
+    catch
+        rejected := true
+    AssertSelfTest(rejected && !state.Applied && !state.Restored
+        && BuffersEqual(before, FileRead(testPath, "RAW")),
+        "注入写入异常：不应用运行时，不确认成功，原配置完整")
+    rejected := false
+    try SettingsCommitTransaction(
+        WriteSettingsWorkspaceOrder.Bind(oldIds, newIds),
+        SettingsSelfTestApplyFailure.Bind(state),
+        () => state.Restored := true)
+    catch
+        rejected := true
+    AssertSelfTest(rejected && state.Applied && state.Restored
+        && BuffersEqual(before, FileRead(testPath, "RAW")),
+        "注入关键应用异常：回滚已提交配置，并调用运行时恢复")
+    try FileDelete(testPath ".bak")
+}
+
+SettingsSelfTestWriteFailure(oldIds, newIds, tempPath) {
+    WriteSettingsWorkspaceOrder(oldIds, newIds, tempPath)
+    throw Error("注入配置写入失败")
+}
+
+SettingsSelfTestApplyFailure(state) {
+    state.Applied := true
+    throw Error("注入关键运行时应用失败")
 }
 
 InjectWorkspacePersistenceConflict(path, suffix, tempPath) {

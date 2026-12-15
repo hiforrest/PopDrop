@@ -170,7 +170,7 @@ OpenSettingsGui() {
     controller := {
         Gui: guiObj,
         Draft: draft,
-        OriginalSignature: SettingsDraftSignature(draft),
+        Saving: false,
         Ready: false,
         Loading: false,
         SelectedSourceId: "",
@@ -182,6 +182,7 @@ OpenSettingsGui() {
         Child: 0,
         ClosingAfterSave: false
     }
+    SettingsRememberBaseline(controller)
     navigation := guiObj.AddTreeView("xm ym w156 h752 +0x20")
     sharedRoot := navigation.Add("共享设置", 0, "Expand")
     navGeneral := navigation.Add("通用", sharedRoot)
@@ -226,10 +227,13 @@ OpenSettingsGui() {
     ; active tab page, placing the footer underneath Tab3 where it is visible
     ; but cannot receive mouse input.
     advanced := AddUiButton(guiObj, "x184 y776 w112", "高级设置…")
-    guiObj.AddText("x+8 yp+7 w400 c666666",
+    controller.SaveStatus := guiObj.AddText("x+8 yp+7 w400 c666666",
         "直接编辑 config.ini，适合高级用户。")
     save := AddUiButton(guiObj, "x860 yp-7 w78 Default", "保存")
     cancel := AddUiButton(guiObj, "x+8 yp w78", "取消")
+    controller.SaveButton := save
+    controller.CancelButton := cancel
+    controller.AdvancedButton := advanced
     advanced.OnEvent("Click", AdvancedSettingsClicked.Bind(controller))
     cancel.OnEvent("Click", RequestCloseSettings.Bind(controller))
     save.OnEvent("Click", SaveSettingsDraft.Bind(controller))
@@ -725,7 +729,7 @@ BuildSourcesSettingsPage(c, tabs) {
     RefreshSettingsWorkspaceControls(c)
 }
 
-RefreshSettingsWorkspaceControls(c) {
+RefreshSettingsWorkspaceControls(c, orderOnly := false) {
     global WORKSPACE_TYPE_TEXT
     if !HasProp(c, "WorkspaceDropDown")
         return
@@ -752,9 +756,11 @@ RefreshSettingsWorkspaceControls(c) {
             c.WorkspaceHotkey.Value := found.Value.Hotkey
         }
     } finally c.Loading := false
-    c.SelectedSourceId := ""
-    RefreshSourceList(c)
-    UpdateWorkspaceSourceControls(c)
+    if !orderOnly {
+        c.SelectedSourceId := ""
+        RefreshSourceList(c)
+        UpdateWorkspaceSourceControls(c)
+    }
 }
 
 WorkspaceHotkeyChanged(c, *) {
@@ -790,6 +796,8 @@ SettingsWorkspaceChanged(c, control, *) {
 }
 
 RequestSettingsWorkspaceSwitch(c, workspaceId, origin := "settings") {
+    if c.Saving
+        return false
     if StrLower(workspaceId) = StrLower(c.Draft.CurrentWorkspaceId)
         return true
     if SettingsDraftHasChanges(c) {
@@ -828,6 +836,8 @@ PrepareSettingsForExternalSourceRemoval(workspaceId, sourceId) {
     if !IsObject(SettingsController)
         return {Allowed: true, SyncState: 0}
     c := SettingsController
+    if c.Saving
+        return {Allowed: false, SyncState: 0}
     if IsObject(c.Child) {
         try WinActivate("ahk_id " c.Child.Hwnd)
         SettingsMessage(c,
@@ -904,7 +914,7 @@ SyncSettingsAfterExternalSourceRemoval(state) {
 
 ReloadSettingsDraft(c) {
     c.Draft := LoadSettingsIntoDraft()
-    c.OriginalSignature := SettingsDraftSignature(c.Draft)
+    SettingsRememberBaseline(c)
     c.SelectedSourceId := ""
     c.SelectedAppId := ""
     c.SelectedTargetId := ""
@@ -919,6 +929,8 @@ ReloadSettingsDraft(c) {
 }
 
 OpenWorkspaceManager(c, *) {
+    if c.Saving
+        return
     if IsObject(c.Child)
         return
     if SettingsDraftHasChanges(c) {
@@ -958,6 +970,7 @@ OpenWorkspaceManager(c, *) {
     up := AddUiButton(child, "x+7 yp w48", "上移")
     down := AddUiButton(child, "x+7 yp w48", "下移")
     close := AddUiButton(child, "x500 yp w70 Default", "关闭")
+    c.ManagerStatus := child.AddText("xm y+8 w570 c666666", "")
     manager := {List: list, Up: up, Down: down}
     refresh := (*) => RefreshWorkspaceManagerList(c, manager)
     add.OnEvent("Click", CreateWorkspaceFromManager.Bind(c, manager))
@@ -973,7 +986,7 @@ OpenWorkspaceManager(c, *) {
     child.OnEvent("Escape", CloseSettingsChild.Bind(c, child))
     refresh()
     c.Gui.Opt("+Disabled")
-    child.Show("w598 h346")
+    child.Show("w598 h370")
 }
 
 RefreshWorkspaceManagerList(c, manager, preferredWorkspaceId := "") {
@@ -1031,23 +1044,85 @@ MoveWorkspaceOrderItem(workspaces, index, offset) {
 }
 
 MoveWorkspaceFromManager(c, manager, offset, *) {
+    global Workspaces
     row := SelectedWorkspaceManagerRow(c, manager)
-    if !row
+    if !row || !SettingsBeginCommit(c)
         return
+    total := MainHotkeyTraceBegin("settings-order")
     selectedId := c.Draft.Workspaces[row].Id
     originalOrder := c.Draft.Workspaces.Clone()
-    if !MoveWorkspaceOrderItem(c.Draft.Workspaces, row, offset) {
-        UpdateWorkspaceManagerMoveButtons(c, manager)
-        return
-    }
-    if SaveSettingsDraftCore(c, false) {
-        ReloadSettingsDraft(c)
+    runtimeOrder := Workspaces
+    try {
+        if !MoveWorkspaceOrderItem(c.Draft.Workspaces, row, offset)
+            return
+        ; Paint the new order before disk I/O. Keep the selected stable ID.
         RefreshWorkspaceManagerList(c, manager, selectedId)
+        DllCall("user32\RedrawWindow", "ptr", manager.List.Hwnd,
+            "ptr", 0, "ptr", 0, "uint", 0x185, "int")
+        MainHotkeyTraceMark("settings-order-feedback")
+        SettingsSetCommitStatus(c, "正在保存工作区顺序…")
+        validationPhase := MainHotkeyTraceBegin("settings-validation")
+        try nextOrder := SettingsReorderedWorkspaces(runtimeOrder,
+            SettingsWorkspaceIds(c.Draft.Workspaces))
+        finally MainHotkeyTraceEnd(validationPhase)
+        SettingsCommitTransaction(
+            WriteSettingsWorkspaceOrder.Bind(SettingsWorkspaceIds(runtimeOrder),
+                SettingsWorkspaceIds(nextOrder)),
+            ApplySettingsWorkspaceOrder.Bind(c, nextOrder),
+            ApplySettingsWorkspaceOrder.Bind(c, runtimeOrder))
+        c.BaselineOrder := SettingsWorkspaceOrder(c.Draft.Workspaces)
         SetUserStatus("工作区顺序已更新")
-    } else {
+    } catch as err {
         c.Draft.Workspaces := originalOrder
         RefreshWorkspaceManagerList(c, manager, selectedId)
+        try RefreshSettingsWorkspaceControls(c, true)
+        try RefreshDoubleHotkeyWorkspaceChoices(c)
+        SettingsMessage(c, "无法保存工作区顺序：`n" err.Message,
+            "保存工作区顺序失败", "Iconx")
+    } finally {
+        SettingsEndCommit(c)
+        MainHotkeyTraceEnd(total)
     }
+}
+
+; Permute the existing objects by stable ID; never clone or revalidate sources.
+SettingsReorderedWorkspaces(workspaces, ids) {
+    if ids.Length != workspaces.Length
+        throw Error("工作区成员已有变更，请先处理未保存的工作区修改。")
+    byId := Map()
+    for workspace in workspaces
+        byId[StrLower(workspace.Id)] := workspace
+    result := []
+    for id in ids {
+        key := StrLower(id)
+        if !IsSafeStableId(id) || !byId.Has(key)
+            throw Error("工作区顺序包含无效或重复的 ID。")
+        result.Push(byId[key])
+        byId.Delete(key)
+    }
+    return result
+}
+
+WriteSettingsWorkspaceOrder(previousIds, ids, tempPath) {
+    doc := OpenPopDropConfig(tempPath)
+    diskIds := ParseStableIdOrder(doc.GetValue("Workspaces", "Order", ""))
+    if !(JoinArray(diskIds, ",") == JoinArray(previousIds, ","))
+        throw Error("工作区顺序已改变，请重新打开设置后重试。")
+    ; Validate a true permutation even when called without the GUI.
+    workspaces := []
+    for id in previousIds
+        workspaces.Push({Id: id})
+    SettingsReorderedWorkspaces(workspaces, ids)
+    doc.SetValue("Workspaces", "Order", JoinArray(ids, ","), 3)
+    doc.Save()
+}
+
+ApplySettingsWorkspaceOrder(c, orderedWorkspaces) {
+    global Workspaces
+    Workspaces := orderedWorkspaces
+    SyncWorkspaceControls(true, false, false)
+    RefreshSettingsWorkspaceControls(c, true)
+    RefreshDoubleHotkeyWorkspaceChoices(c)
 }
 
 ValidateWorkspaceNameForDraft(c, name, ignoredId := "") {
@@ -1082,6 +1157,8 @@ PromptWorkspaceName(c, title, initial := "", ignoredId := "") {
 
 CreateWorkspaceFromManager(c, manager, *) {
     global WORKSPACE_TYPE_FILES, WORKSPACE_TYPE_TEXT
+    if c.Saving
+        return
     name := PromptWorkspaceName(c, "新建工作区")
     if name = ""
         return
@@ -1125,6 +1202,8 @@ CreateWorkspaceFromManager(c, manager, *) {
 }
 
 CopyWorkspaceFromManager(c, manager, *) {
+    if c.Saving
+        return
     current := FindDraftWorkspace(c)
     if !IsObject(current)
         return
@@ -1154,6 +1233,8 @@ CopyWorkspaceFromManager(c, manager, *) {
 }
 
 RenameWorkspaceFromManager(c, manager, *) {
+    if c.Saving
+        return
     row := SelectedWorkspaceManagerRow(c, manager)
     if !row
         return
@@ -1170,6 +1251,8 @@ RenameWorkspaceFromManager(c, manager, *) {
 }
 
 DeleteWorkspaceFromManager(c, manager, *) {
+    if c.Saving
+        return
     if c.Draft.Workspaces.Length <= 1 {
         SettingsMessage(c, "至少需要保留一个工作区，不能删除最后一个工作区。",
             "无法删除", "Icon!")
@@ -1364,6 +1447,9 @@ FileManagerControlChanged(c, *) {
     if c.Loading
         return
     settings := FileManagerSettingsFromControls(c)
+    if settings.Provider = c.Draft.General.FileManagerProvider
+        && settings.Executable == c.Draft.General.FileManagerExecutable
+        return
     c.Draft.General.FileManagerProvider := settings.Provider
     c.Draft.General.FileManagerExecutable := settings.Executable
     c.FileManagerTestStatus.Text := ""
@@ -1777,6 +1863,8 @@ LoadInterfaceControls(c) {
 InterfaceControlChanged(c, *) {
     global UI_SCALE_100, UI_SCALE_125
     global UI_SCALE_150, UI_SCALE_175, UI_SCALE_200
+    phase := MainHotkeyTraceBegin("settings-edit")
+    try {
     if c.Loading
         return
     scales := [UI_SCALE_100, UI_SCALE_125, UI_SCALE_150,
@@ -1798,6 +1886,7 @@ InterfaceControlChanged(c, *) {
     c.Draft.General.TextBlockCardHeight := Trim(c.TextBlockCardHeight.Value)
     c.Draft.General.WindowWidth := Trim(c.WindowWidth.Value)
     c.Draft.General.WindowHeight := Trim(c.WindowHeight.Value)
+    } finally MainHotkeyTraceEnd(phase)
 }
 
 GeneralControlChanged(c, *) {
@@ -1805,9 +1894,13 @@ GeneralControlChanged(c, *) {
     global WINDOW_MODE_ALWAYS_ON_TOP, WINDOW_MODE_TEMPORARY, WINDOW_MODE_NORMAL
     global CONTEXT_MENU_POPDROP, CONTEXT_MENU_SYSTEM
     global MAIN_HOTKEY_LAST_WORKSPACE, MAIN_HOTKEY_DEFAULT_WORKSPACE
+    phase := MainHotkeyTraceBegin("settings-edit")
+    try {
     if c.Loading
         return
     d := c.Draft.General
+    previousOpenMode := d.OpenFileMode
+    previousContextMenu := d.DefaultContextMenu
     d.OpenFileMode := c.GlobalSingle.Value ? OPEN_MODE_SINGLE : OPEN_MODE_DOUBLE
     d.Hotkey := Trim(c.Hotkey.Value)
     if HasProp(c, "DoubleHotkeyWorkspace") {
@@ -1823,13 +1916,16 @@ GeneralControlChanged(c, *) {
     d.EscapeHidesPanel := !!c.EscapeHide.Value
     d.DefaultContextMenu := c.ContextMenuSystem.Value
         ? CONTEXT_MENU_SYSTEM : CONTEXT_MENU_POPDROP
-    UpdateContextMenuDescription(c)
+    if previousContextMenu != d.DefaultContextMenu
+        UpdateContextMenuDescription(c)
     d.EnablePublicUrlFallback := !!c.EnableUrlFallback.Value
     d.AllowHttp := !!c.AllowHttp.Value
     d.TransferMaxConcurrent := Trim(c.TransferMax.Value)
     d.ShowCompletionNotifications := !!c.TransferNotify.Value
     d.StartupEnabled := !!c.StartupEnabled.Value
-    RefreshInheritedOpenModeLabels(c)
+    if previousOpenMode != d.OpenFileMode
+        RefreshInheritedOpenModeLabels(c)
+    } finally MainHotkeyTraceEnd(phase)
 }
 
 RefreshDoubleHotkeyWorkspaceChoices(c) {
@@ -1921,8 +2017,10 @@ SyncSettingsDisplayStateFromRuntime() {
 
     ; Preserve unrelated unsaved settings. If the dialog was clean, the
     ; already-persisted toolbar change becomes its new clean baseline.
+    if c.Saving
+        return
     DisplayControlChanged(c)
-    wasDirty := SettingsDraftSignature(c.Draft) != c.OriginalSignature
+    wasDirty := SettingsChangePlan(c).Dirty
     c.Draft.General.ShowRecentSidebar := !!ShowRecentSidebar
     c.Draft.General.PreviewEnabled := !!PreviewEnabled
     c.Loading := true
@@ -1932,16 +2030,26 @@ SyncSettingsDisplayStateFromRuntime() {
         c.PreviewEnabled.Value := !!PreviewEnabled
     } finally c.Loading := false
     if !wasDirty
-        c.OriginalSignature := SettingsDraftSignature(c.Draft)
+        SettingsRememberBaseline(c)
+    else {
+        ; A toolbar action is already durable, not a new draft edit.
+        current := SettingsGeneralEntries(c.Draft)
+        c.BaselineGeneral["ShowRecentSidebar"] := current["ShowRecentSidebar"]
+        c.BaselineGeneral["PreviewEnabled"] := current["PreviewEnabled"]
+    }
 }
 
 DisplayControlChanged(c, *) {
     global SORT_MODIFIED_DESC, SORT_NAME_ASC
+    phase := MainHotkeyTraceBegin("settings-edit")
+    try {
     if c.Loading || !HasProp(c, "GlobalMax")
         return
     d := c.Draft.General
+    previousMax := d.MaxFilesPerFolder
     d.MaxFilesPerFolder := Trim(c.GlobalMax.Value)
-    RefreshInheritedSourceMaximums(c)
+    if previousMax != d.MaxFilesPerFolder
+        RefreshInheritedSourceMaximums(c)
     d.SortMode := c.GlobalSort.Value = 2 ? SORT_NAME_ASC : SORT_MODIFIED_DESC
     d.ShowRecentSidebar := !!c.ShowRecent.Value
     d.RecentFileCount := Trim(c.RecentCount.Value)
@@ -1962,6 +2070,7 @@ DisplayControlChanged(c, *) {
         d.QuickLookPath := Trim(c.QuickLookPath.Value)
     }
     UpdateQuickPreviewControlState(c)
+    } finally MainHotkeyTraceEnd(phase)
 }
 
 RefreshInheritedSourceMaximums(c) {
@@ -2107,9 +2216,7 @@ UpdateQuickPreviewControlState(c) {
         if c.QuickLookPath.Value != "无需配置，保持 Seer 运行即可"
             c.Draft.General.QuickLookPath := Trim(c.QuickLookPath.Value)
         c.QuickLookPath.Value := "无需配置，保持 Seer 运行即可"
-    } else if quickLook
-        c.QuickLookPath.Value := c.Draft.General.QuickLookPath
-    else
+    } else if c.QuickLookPath.Value != c.Draft.General.QuickLookPath
         c.QuickLookPath.Value := c.Draft.General.QuickLookPath
     c.QuickLookPath.Enabled := quickLook
     c.QuickLookBrowse.Enabled := quickLook
@@ -2639,8 +2746,12 @@ AcceptManagedSourcePaths(c, sourceId, field, paths, child, *) {
 }
 
 CloseSettingsChild(c, child, *) {
+    if c.Saving
+        return
     try c.Gui.Opt("-Disabled")
     c.Child := 0
+    if HasProp(c, "ManagerStatus")
+        c.ManagerStatus := 0
     try child.Destroy()
     try WinActivate("ahk_id " c.Gui.Hwnd)
 }
@@ -3713,41 +3824,123 @@ SettingsTabChanged(c, *) {
     }
 }
 
-SettingsDraftSignature(draft) {
+; Canonical scalar settings. Runtime-only memory (Active, LastFileWorkspaceId,
+; pins, manual order) is deliberately not part of this writer.
+SettingsGeneralEntries(draft) {
+    g := draft.General
+    return Map(
+        "OpenFileMode", {Section: "General", Key: "OpenFileMode", Value: ParseGlobalOpenFileMode(g.OpenFileMode)},
+        "DefaultContextMenu", {Section: "General", Key: "DefaultContextMenu", Value: ParseDefaultContextMenu(g.DefaultContextMenu)},
+        "Hotkey", {Section: "General", Key: "Hotkey", Value: g.Hotkey},
+        "StartupEnabled", {Section: "General", Key: "StartupEnabled", Value: g.StartupEnabled ? "1" : "0"},
+        "DoubleHotkeyWorkspaceId", {Section: "General", Key: "DoubleHotkeyWorkspaceId", Value: g.DoubleHotkeyWorkspaceId},
+        "MainHotkeyWorkspaceMode", {Section: "General", Key: "MainHotkeyWorkspaceMode", Value: ParseMainHotkeyWorkspaceMode(g.MainHotkeyWorkspaceMode)},
+        "WindowMode", {Section: "General", Key: "WindowMode", Value: g.WindowMode},
+        "EscapeHidesPanel", {Section: "General", Key: "EscapeHidesPanel", Value: g.EscapeHidesPanel ? "1" : "0"},
+        "MaxFilesPerFolder", {Section: "General", Key: "MaxFilesPerFolder", Value: g.MaxFilesPerFolder},
+        "SortMode", {Section: "General", Key: "SortMode", Value: g.SortMode},
+        "ShowRecentSidebar", {Section: "General", Key: "ShowRecentSidebar", Value: g.ShowRecentSidebar ? "1" : "0"},
+        "ContentUpdateMode", {Section: "General", Key: "ContentUpdateMode", Value: g.ContentUpdateMode},
+        "UiScaleMode", {Section: "General", Key: "UiScale", Value: g.UiScaleMode},
+        "WindowWidth", {Section: "General", Key: "WindowWidth", Value: g.WindowWidth},
+        "WindowHeight", {Section: "General", Key: "WindowHeight", Value: g.WindowHeight},
+        "ThumbnailPolicy", {Section: "General", Key: "ThumbnailPolicy", Value: g.ThumbnailPolicy},
+        "ThumbnailSize", {Section: "General", Key: "ThumbnailSize", Value: g.ThumbnailSize},
+        "ThumbnailHorizontalGap", {Section: "General", Key: "ThumbnailHorizontalGap", Value: g.ThumbnailHorizontalGap},
+        "ThumbnailVerticalGap", {Section: "General", Key: "ThumbnailVerticalGap", Value: g.ThumbnailVerticalGap},
+        "FileViewGroupTopSpacing", {Section: "General", Key: "FileViewGroupTopSpacing", Value: g.FileViewGroupTopSpacing},
+        "FileViewGroupBottomSpacing", {Section: "General", Key: "FileViewGroupBottomSpacing", Value: g.FileViewGroupBottomSpacing},
+        "ThumbnailTextLines", {Section: "General", Key: "ThumbnailTextLines", Value: g.ThumbnailTextLines},
+        "TextBlockCardWidth", {Section: "General", Key: "TextBlockCardWidth", Value: g.TextBlockCardWidth},
+        "TextBlockCardHeight", {Section: "General", Key: "TextBlockCardHeight", Value: g.TextBlockCardHeight},
+        "RecentFileCount", {Section: "General", Key: "RecentFileCount", Value: g.RecentFileCount},
+        "EnablePublicUrlFallback", {Section: "ExternalTransfer", Key: "EnablePublicUrlFallback", Value: g.EnablePublicUrlFallback ? "1" : "0"},
+        "AllowHttp", {Section: "ExternalTransfer", Key: "AllowHttp", Value: g.AllowHttp ? "1" : "0"},
+        "TransferMaxConcurrent", {Section: "ExternalTransfer", Key: "MaxConcurrent", Value: g.TransferMaxConcurrent},
+        "ShowCompletionNotifications", {Section: "ExternalTransfer", Key: "ShowCompletionNotifications", Value: g.ShowCompletionNotifications ? "1" : "0"},
+        "FileManagerProvider", {Section: "FileManager", Key: "Provider", Value: ParseFileManagerProvider(g.FileManagerProvider)},
+        "FileManagerExecutable", {Section: "FileManager", Key: "Executable", Value: g.FileManagerExecutable},
+        "PreviewEnabled", {Section: "Preview", Key: "Enabled", Value: g.PreviewEnabled ? "1" : "0"},
+        "PreviewSide", {Section: "Preview", Key: "Side", Value: g.PreviewSide},
+        "PreviewCacheEnabled", {Section: "Preview", Key: "CacheEnabled", Value: g.PreviewCacheEnabled ? "1" : "0"},
+        "PreviewDocumentEnabled", {Section: "Preview", Key: "DocumentEnabled", Value: g.PreviewDocumentEnabled ? "1" : "0"},
+        "PreviewPdfEnabled", {Section: "Preview", Key: "PdfEnabled", Value: g.PreviewPdfEnabled ? "1" : "0"},
+        "PreviewShowFileInfo", {Section: "Preview", Key: "ShowFileInfo", Value: g.PreviewShowFileInfo ? "1" : "0"},
+        "QuickPreviewProvider", {Section: "QuickPreview", Key: "ExternalQuickPreviewProvider", Value: g.QuickPreviewProvider},
+        "SeerIntegrationEnabled", {Section: "QuickPreview", Key: "SeerIntegrationEnabled", Value: g.SeerIntegrationEnabled ? "1" : "0"},
+        "QuickLookPath", {Section: "QuickPreview", Key: "QuickLookPath", Value: g.QuickLookPath} )
+}
+
+SettingsRememberBaseline(c) {
+    c.BaselineGeneral := SettingsGeneralEntries(c.Draft)
+    c.BaselineOther := SettingsNonGeneralSignatures(c.Draft)
+    c.BaselineOrder := SettingsWorkspaceOrder(c.Draft.Workspaces)
+}
+
+SettingsChangedEntries(baseline, current) {
+    changed := Map()
+    for name, entry in current {
+        if !baseline.Has(name) || !(baseline[name].Value "" == entry.Value "")
+            changed[name] := entry
+    }
+    return changed
+}
+
+SettingsChangePlan(c) {
+    current := SettingsGeneralEntries(c.Draft)
+    changed := SettingsChangedEntries(c.BaselineGeneral, current)
+    domains := Map()
+    for name, signature in SettingsNonGeneralSignatures(c.Draft) {
+        if !(signature == c.BaselineOther[name])
+            domains[name] := true
+    }
+    if !(SettingsWorkspaceOrder(c.Draft.Workspaces) == c.BaselineOrder)
+        domains["Workspaces"] := true
+    other := domains.Count > 0
+    ; These settings affect inherited source validation or scan fingerprints.
+    reload := other || changed.Has("MaxFilesPerFolder")
+        || changed.Has("SortMode") || changed.Has("RecentFileCount")
+        || changed.Has("OpenFileMode")
+    redraw := changed.Has("OpenFileMode")
+    for name in ["UiScaleMode", "WindowWidth", "WindowHeight",
+        "ThumbnailPolicy", "ThumbnailSize", "ThumbnailHorizontalGap",
+        "ThumbnailVerticalGap", "FileViewGroupTopSpacing",
+        "FileViewGroupBottomSpacing", "ThumbnailTextLines",
+        "TextBlockCardWidth", "TextBlockCardHeight"] {
+        if changed.Has(name)
+            redraw := true
+    }
+    return {Entries: changed, Domains: domains, Other: other, Reload: reload,
+        Redraw: redraw, Dirty: other || changed.Count > 0}
+}
+
+WriteSettingsGeneralChanges(changed, tempPath) {
+    doc := OpenPopDropConfig(tempPath)
+    for name, entry in changed
+        doc.SetValue(entry.Section, entry.Key, entry.Value, 1)
+    doc.Save()
+}
+
+SettingsNonGeneralSignatures(draft) {
+    signatures := Map()
     parts := []
     g := draft.General
-    parts.Push(g.OpenFileMode, g.DefaultContextMenu, g.Hotkey,
-        g.DoubleHotkeyWorkspaceId, g.MainHotkeyWorkspaceMode, g.WindowMode,
-        g.EscapeHidesPanel ? "1" : "0",
-        g.UiScaleMode,
-        g.WindowWidth "", g.WindowHeight "",
-        g.ThumbnailPolicy,
-        g.ThumbnailSize "", g.ThumbnailHorizontalGap "",
-        g.ThumbnailVerticalGap "", g.FileViewGroupTopSpacing "",
-        g.FileViewGroupBottomSpacing "", g.ThumbnailTextLines "",
-        g.TextBlockCardWidth "", g.TextBlockCardHeight "",
-        g.ContentUpdateMode,
-        g.ShowRecentSidebar ? "1" : "0",
-        g.RecentFileCount "", g.MaxFilesPerFolder "", g.SortMode,
-        ParseFileManagerProvider(g.FileManagerProvider),
-        PathKey(g.FileManagerExecutable),
-        g.EnablePublicUrlFallback ? "1" : "0",
-        g.AllowHttp ? "1" : "0", g.TransferMaxConcurrent "",
-        g.ShowCompletionNotifications ? "1" : "0",
-        g.PreviewEnabled ? "1" : "0", g.PreviewSide,
-        g.PreviewCacheEnabled ? "1" : "0",
-        g.PreviewDocumentEnabled ? "1" : "0",
-        g.PreviewPdfEnabled ? "1" : "0",
-        g.QuickPreviewProvider,
-        g.SeerIntegrationEnabled ? "1" : "0",
-        PathKey(g.QuickLookPath))
     n := g.NoiseFilter
     parts.Push("N", n.Enabled ? "1" : "0", n.HideHidden ? "1" : "0",
         n.HideSystem ? "1" : "0", n.HideTemporary ? "1" : "0",
         n.HideIncompleteDownloads ? "1" : "0",
         JoinArray(n.CustomPatternTexts, Chr(30)))
+    signatures["Noise"] := JoinArray(parts, Chr(30))
+    parts := []
     parts.Push("CW", draft.CurrentWorkspaceId)
-    for workspace in draft.Workspaces {
+    ; A workspace move is a separate transaction, not an edit of its content.
+    byId := Map()
+    for workspace in draft.Workspaces
+        byId[StrLower(workspace.Id)] := workspace
+    for id in StrSplit(Sort(JoinArray(SettingsWorkspaceIds(draft.Workspaces), "`n")), "`n") {
+        if id = ""
+            continue
+        workspace := byId[StrLower(id)]
         parts.Push("W", workspace.Id, workspace.Name,
             workspace.Type, workspace.Hotkey)
         parts.Push("P", workspace.Id,
@@ -3755,7 +3948,9 @@ SettingsDraftSignature(draft) {
         for s in workspace.Sources {
             parts.Push("S", workspace.Id, s.SourceId, s.Name,
                 PathKey(s.Path), s.Mode, s.DisplayScope,
-                s.FolderTimeMode, s.MaxFilesPerFolder "",
+                s.FolderTimeMode,
+                HasProp(s, "MaxFilesPerFolderInherited")
+                    && s.MaxFilesPerFolderInherited ? "Inherit" : s.MaxFilesPerFolder "",
                 HasProp(s, "MaxFilesPerFolderInherited")
                     && s.MaxFilesPerFolderInherited ? "1" : "0",
                 s.SortMode, s.Filter.Mode,
@@ -3767,6 +3962,8 @@ SettingsDraftSignature(draft) {
                 JoinNormalizedPaths(s.AllowedExcludedPaths))
         }
     }
+    signatures["Workspaces"] := JoinArray(parts, Chr(30))
+    parts := []
     for app in draft.Applications {
         parts.Push("A", app.Id, app.Name, PathKey(app.Path),
             JoinArray(app.Extensions, ","), app.Enabled ? "1" : "0",
@@ -3782,14 +3979,19 @@ SettingsDraftSignature(draft) {
                 JoinArray(action.Args, Chr(29)))
         }
     }
+    signatures["Apps"] := JoinArray(parts, Chr(30))
+    parts := []
     for target in draft.CommonDestinations
         parts.Push("T", target.Id, target.Name, PathKey(target.Path))
-    parts.Push("R", JoinNormalizedPaths(draft.RecentDestinations))
+    signatures["Favorites"] := JoinArray(parts, Chr(30))
+    signatures["Recent"] := JoinNormalizedPaths(draft.RecentDestinations)
+    parts := []
     names := []
     for name in draft.GlobalExcludedNames
         names.Push(StrLower(name))
     parts.Push("E", JoinArray(names, ","))
-    return HashString(JoinArray(parts, Chr(30)))
+    signatures["Excluded"] := JoinArray(parts, Chr(30))
+    return signatures
 }
 
 JoinNormalizedPaths(paths) {
@@ -3811,11 +4013,11 @@ SettingsDraftHasChanges(c) {
         c.Draft.General.ContentUpdateMode = CONTENT_UPDATE_ACCURACY
             ? "Accuracy" : "Fast")
     FileManagerControlChanged(c)
-    return SettingsDraftSignature(c.Draft) != c.OriginalSignature
+    return SettingsChangePlan(c).Dirty
 }
 
 RequestCloseSettings(c, *) {
-    if IsObject(c.Child)
+    if c.Saving || IsObject(c.Child)
         return
     if !c.ClosingAfterSave && SettingsDraftHasChanges(c) {
         answer := SettingsMessage(c,
@@ -3832,8 +4034,11 @@ DestroySettingsGui(c) {
     CancelFilePointerGesture()
     if IsObject(c) && HasProp(c, "Ready")
         c.Ready := false
-    SettingsDialog := 0
-    SettingsController := 0
+    ; A stale callback must not clear a newly opened settings controller.
+    if IsObject(SettingsController) && ObjPtr(SettingsController) = ObjPtr(c) {
+        SettingsDialog := 0
+        SettingsController := 0
+    }
     if IsObject(c) && HasProp(c, "PdfiumInstallPoll")
         try SetTimer(c.PdfiumInstallPoll, 0)
     try c.Gui.Destroy()
@@ -4166,10 +4371,74 @@ SaveSettingsDraft(c, *) {
     return SaveSettingsDraftCore(c, true)
 }
 
-SaveSettingsDraftCore(c, closeAfter) {
-    global ConfigPath, ConfiguredHotkey, ActiveHotkey
-    global SettingsDialog
+SettingsSetCommitStatus(c, text) {
+    if HasProp(c, "SaveStatus") {
+        try {
+            c.SaveStatus.Text := text
+            DllCall("user32\RedrawWindow", "ptr", c.SaveStatus.Hwnd,
+                "ptr", 0, "ptr", 0, "uint", 0x185, "int")
+        }
+    }
+    if HasProp(c, "ManagerStatus") && IsObject(c.ManagerStatus) {
+        try {
+            c.ManagerStatus.Text := InStr(text, "直接编辑 config.ini") ? "" : text
+            DllCall("user32\RedrawWindow", "ptr", c.ManagerStatus.Hwnd,
+                "ptr", 0, "ptr", 0, "uint", 0x185, "int")
+        }
+    }
+}
 
+SettingsBeginCommit(c) {
+    global SettingsController, SettingsCommitInProgress
+    if !SettingsControllerIsReady(c) || c.Saving || SettingsCommitInProgress
+        || !IsObject(SettingsController)
+        || ObjPtr(SettingsController) != ObjPtr(c)
+        return false
+    c.Saving := true
+    SettingsCommitInProgress := true
+    ResetMainHotkeyGesture(1, "settings-transaction")
+    c.CommitWindow := IsObject(c.Child) ? c.Child : c.Gui
+    try c.CommitWindow.Opt("+Disabled")
+    ; Let painting occur, but don't let scan/persistence timers observe a
+    ; half-applied runtime model in this settings event thread.
+    Thread("NoTimers", true)
+    return true
+}
+
+SettingsEndCommit(c) {
+    global SettingsCommitInProgress
+    c.Saving := false
+    SettingsCommitInProgress := false
+    ResetMainHotkeyGesture(-1, "settings-transaction-end")
+    if SettingsControllerIsReady(c) {
+        try c.CommitWindow.Opt("-Disabled")
+        try WinActivate("ahk_id " c.CommitWindow.Hwnd)
+        SettingsSetCommitStatus(c, "直接编辑 config.ini，适合高级用户。")
+    }
+    c.CommitWindow := 0
+    Thread("NoTimers", false)
+}
+
+SaveSettingsDraftCore(c, closeAfter) {
+    global SettingsController, ConfiguredHotkey, LastFileWorkspaceId
+    if !SettingsBeginCommit(c)
+        return false
+    total := MainHotkeyTraceBegin("settings-save")
+    try {
+        return SaveSettingsDraftCommit(c, closeAfter)
+    } catch as err {
+        SettingsMessage(c, "无法保存设置：`n" err.Message,
+            "保存设置失败", "Iconx")
+        return false
+    } finally {
+        SettingsEndCommit(c)
+        MainHotkeyTraceEnd(total)
+    }
+}
+
+SaveSettingsDraftCommit(c, closeAfter) {
+    global SettingsController, ConfiguredHotkey, LastFileWorkspaceId
+    global Workspaces, WorkspaceHotkeyPressed
     CommitCurrentSourceControlsToDraft(c)
     GeneralControlChanged(c)
     DisplayControlChanged(c)
@@ -4179,10 +4448,20 @@ SaveSettingsDraftCore(c, closeAfter) {
         NormalizeFileManagerExecutableForSave(
             c.Draft.General.FileManagerProvider,
             c.Draft.General.FileManagerExecutable)
-    c.FileManagerPath.Value :=
-        c.Draft.General.FileManagerExecutable
-    UpdateFileManagerControlState(c)
-    validation := ValidateSettingsDraft(c)
+    if c.FileManagerPath.Value != c.Draft.General.FileManagerExecutable
+        c.FileManagerPath.Value := c.Draft.General.FileManagerExecutable
+    plan := SettingsChangePlan(c)
+    if !plan.Dirty {
+        if closeAfter {
+            c.ClosingAfterSave := true
+            DestroySettingsGui(c)
+        }
+        return true
+    }
+    SettingsSetCommitStatus(c, "正在校验设置…")
+    validationPhase := MainHotkeyTraceBegin("settings-validation")
+    try validation := ValidateSettingsDraft(c)
+    finally MainHotkeyTraceEnd(validationPhase)
     if validation.Errors.Length {
         message := "请先修正以下问题：`n`n"
         for index, item in validation.Errors
@@ -4234,52 +4513,344 @@ SaveSettingsDraftCore(c, closeAfter) {
         }
     }
 
-    oldHotkey := ConfiguredHotkey
-    wroteConfig := false
+
+    if WorkspaceHotkeyPressed.Count
+        && (plan.Entries.Has("Hotkey")
+            || SettingsWorkspaceHotkeySignature(c.Draft.Workspaces)
+                != SettingsWorkspaceHotkeySignature(Workspaces))
+        throw Error("工作区快捷键尚未释放，请释放后重试。")
+    ; Preserve the current Files memory; the settings dialog never edits it.
+    c.Draft.General.LastFileWorkspaceId := LastFileWorkspaceId
+    previous := CaptureSettingsRuntime(c, plan)
+    editor := plan.Other ? WriteSettingsDraft.Bind(c.Draft, plan)
+        : WriteSettingsGeneralChanges.Bind(plan.Entries)
+    SettingsSetCommitStatus(c, "正在写入并应用设置…")
+    SettingsCommitTransaction(editor,
+        ApplyCommittedSettings.Bind(c, plan, previous, false),
+        ApplyCommittedSettings.Bind(c, plan, previous, true))
+    SettingsRememberBaseline(c)
+    SetUserStatus("设置已保存")
+    if closeAfter {
+        c.ClosingAfterSave := true
+        DestroySettingsGui(c)
+    }
+    ; Scans are not part of the success/close decision. The queued callback
+    ; reads current runtime state and existing fingerprint/generation guards.
+    QueueSettingsContentRefresh(previous.Refresh, previous.Watchers,
+        previous.RecentRefresh)
+    return true
+}
+
+
+; The config is committed before runtime application. If a critical apply
+; fails, restore exactly this transaction's backup, not an unrelated later edit.
+SettingsCommitTransaction(editor, apply, restore) {
+    global ConfigPath
+    if !FlushInternalReorderSaves()
+        throw Error("存在未确认的排序保存，请先处理后重试。")
+    if !FlushPendingActiveWorkspacePersistence(true)
+        throw Error("当前工作区状态尚未保存。")
+    if ConfigFileChangedSinceLoad()
+        throw Error("配置已被外部修改。请关闭设置、重新唤出面板后重试。")
+    committedCopy := ConfigPath ".settings-commit-"
+        . DllCall("kernel32\GetCurrentProcessId", "uint") "-" A_TickCount
+    previousCritical := A_IsCritical
+    written := false
     try {
-        CreateConfigBackup()
-        AtomicConfigEdit(WriteSettingsDraft.Bind(c.Draft))
-        ApplyStartupShortcut(c.Draft.General.StartupEnabled)
-        wroteConfig := true
-        LoadSettings()
-        ApplyWindowMode()
-        if ConfiguredHotkey != oldHotkey
-            InstallHotkey(ConfiguredHotkey)
-        InstallWorkspaceHotkeys()
-        BuildTrayMenu()
-        PopulatePanel()
-        PopulateRecentSidebar()
-        StartBackgroundScan()
-        SetUserStatus("设置已保存")
-        c.OriginalSignature := SettingsDraftSignature(c.Draft)
-        if closeAfter {
-            c.ClosingAfterSave := true
-            DestroySettingsGui(c)
+        ; Keep the backup and atomic replacement under the same local guard.
+        Critical("On")
+        writePhase := MainHotkeyTraceBegin("settings-write")
+        try {
+            CreateConfigBackup()
+            expected := FileRead(ConfigPath ".bak", "RAW")
+            AtomicConfigEdit(editor, expected, committedCopy)
+            written := true
+        } finally {
+            MainHotkeyTraceEnd(writePhase)
+            Critical(previousCritical)
         }
-        return true
+        applyPhase := MainHotkeyTraceBegin("settings-apply")
+        try apply.Call()
+        finally MainHotkeyTraceEnd(applyPhase)
     } catch as err {
-        if wroteConfig {
+        if written {
             try {
-                AtomicConfigEdit(RestoreConfigBackupToTemp)
-                LoadSettings()
-                ApplyWindowMode()
-                InstallHotkey(ConfiguredHotkey)
-                InstallWorkspaceHotkeys()
-                BuildTrayMenu()
+                if !BuffersEqual(expected, FileRead(ConfigPath ".bak", "RAW"))
+                    throw Error("配置备份已被外部修改。")
+                AtomicConfigEdit(RestoreConfigBackupToTemp,
+                    FileRead(committedCopy, "RAW"))
+                restore.Call()
+            } catch as rollbackError {
+                throw Error(err.Message "`n回滚未完成：" rollbackError.Message
+                    "`n请保留当前草稿与 config.ini.bak，检查配置后重试。")
             }
         }
-        ; Applying settings repopulates the native view before all subsequent
-        ; operations have completed. If a later operation fails, rebuild from
-        ; the restored runtime state so the user is not left with an empty
-        ; panel after the rollback.
-        try SyncWorkspaceControls()
-        try PopulatePanel()
-        try PopulateRecentSidebar()
-        try StartBackgroundScan(0, "settings-rollback", true)
-        SettingsMessage(c, "无法保存设置：`n" err.Message,
-            "保存设置失败", "Iconx")
-        return false
+        throw err
+    } finally {
+        try FileDelete(committedCopy)
     }
+}
+
+SettingsWorkspaceIds(workspaces) {
+    ids := []
+    for workspace in workspaces
+        ids.Push(workspace.Id)
+    return ids
+}
+
+SettingsWorkspaceOrder(workspaces) {
+    return JoinArray(SettingsWorkspaceIds(workspaces), ",")
+}
+
+SettingsWorkspaceHotkeySignature(workspaces) {
+    parts := []
+    for workspace in workspaces {
+        if Trim(workspace.Hotkey) != ""
+            parts.Push(StrLower(workspace.Id) "=" StrLower(Trim(workspace.Hotkey)))
+    }
+    return Sort(JoinArray(parts, "`n"))
+}
+
+SettingsWorkspaceFingerprints() {
+    global Workspaces
+    result := Map()
+    for workspace in Workspaces
+        result[StrLower(workspace.Id)] := ComputeConfigFingerprint(
+            workspace.Sources, workspace.Id, workspace.Type, workspace.PinnedPaths)
+    return result
+}
+
+SettingsActivePresentationSignature() {
+    global LastValidFolderSettings, ActiveWorkspaceType
+    parts := [ActiveWorkspaceType]
+    for source in LastValidFolderSettings {
+        parts.Push(source.SourceId, source.StripOrderPrefix "",
+            source.HideExtensions "", source.OpenFileMode)
+    }
+    return JoinArray(parts, Chr(30))
+}
+
+CaptureSettingsRuntime(c, plan) {
+    global Workspaces, ActiveWorkspaceId, CurrentConfigFingerprint
+    global ConfiguredHotkey, ShowRecentSidebar, WindowMode
+    return {
+        Hotkey: ConfiguredHotkey,
+        WorkspaceHotkeys: SettingsWorkspaceHotkeySignature(Workspaces),
+        WindowMode: WindowMode,
+        Recent: ShowRecentSidebar,
+        WorkspaceId: ActiveWorkspaceId,
+        Fingerprint: CurrentConfigFingerprint,
+        Presentation: plan.Reload ? SettingsActivePresentationSignature() : "",
+        WorkspaceBindingsTouched: false,
+        Fingerprints: plan.Reload ? SettingsWorkspaceFingerprints() : Map(),
+        Refresh: false, Watchers: false, RecentRefresh: false
+    }
+}
+
+; Ordinary scalar changes do not replace validated workspace objects, caches,
+; pins or the current result. The disk is authoritative on apply and rollback.
+ApplySettingsScalarChanges(c, entries) {
+    global ConfigPath, ConfiguredHotkey, DoubleHotkeyWorkspaceId
+    global MainHotkeyWorkspaceMode, DefaultContextMenu, WindowMode
+    global EscapeHidesPanel, UiScaleMode, UiScalePercent, UiScaleFactor
+    global WindowWidth, WindowHeight, ThumbnailPolicy, ThumbnailSize
+    global ThumbnailHorizontalGap, ThumbnailVerticalGap
+    global FileViewGroupTopSpacing, FileViewGroupBottomSpacing, ThumbnailTextLines
+    global TextBlockCardWidth, TextBlockCardHeight, ContentUpdateMode
+    global FileManagerProvider, FileManagerExecutable
+    preview := false
+    quickPreview := false
+    transfer := false
+    for name, entry in entries {
+        fallback := c.BaselineGeneral[name].Value
+        value := IniRead(ConfigPath, entry.Section, entry.Key, fallback)
+        switch name {
+            case "Hotkey":
+                ConfiguredHotkey := Trim(value)
+            case "DoubleHotkeyWorkspaceId":
+                DoubleHotkeyWorkspaceId := Trim(value)
+            case "MainHotkeyWorkspaceMode":
+                MainHotkeyWorkspaceMode := ParseMainHotkeyWorkspaceMode(value)
+            case "DefaultContextMenu":
+                DefaultContextMenu := ParseDefaultContextMenu(value)
+            case "WindowMode":
+                WindowMode := value
+            case "EscapeHidesPanel":
+                EscapeHidesPanel := value = "1"
+            case "ContentUpdateMode":
+                ContentUpdateMode := value
+            case "ShowRecentSidebar":
+                SetRecentSidebarVisible(value = "1", false)
+            case "UiScaleMode":
+                UiScaleMode := value
+                UiScalePercent := Integer(value)
+                UiScaleFactor := Max(0.75, Min(UiScalePercent / 100, 2.5))
+            case "WindowWidth":
+                WindowWidth := Integer(value)
+            case "WindowHeight":
+                WindowHeight := Integer(value)
+            case "ThumbnailPolicy":
+                ThumbnailPolicy := value
+            case "ThumbnailSize":
+                ThumbnailSize := Integer(value)
+            case "ThumbnailHorizontalGap":
+                ThumbnailHorizontalGap := Integer(value)
+            case "ThumbnailVerticalGap":
+                ThumbnailVerticalGap := Integer(value)
+            case "FileViewGroupTopSpacing":
+                FileViewGroupTopSpacing := Integer(value)
+            case "FileViewGroupBottomSpacing":
+                FileViewGroupBottomSpacing := Integer(value)
+            case "ThumbnailTextLines":
+                ThumbnailTextLines := Integer(value)
+            case "TextBlockCardWidth":
+                TextBlockCardWidth := Integer(value)
+            case "TextBlockCardHeight":
+                TextBlockCardHeight := Integer(value)
+            case "FileManagerProvider":
+                FileManagerProvider := ParseFileManagerProvider(value)
+            case "FileManagerExecutable":
+                FileManagerExecutable := value
+            default:
+                if entry.Section = "Preview"
+                    preview := true
+                else if entry.Section = "QuickPreview"
+                    quickPreview := true
+                else if entry.Section = "ExternalTransfer"
+                    transfer := true
+        }
+    }
+    if preview
+        LoadPreviewSettings()
+    if quickPreview
+        LoadQuickPreviewSettings()
+    if transfer
+        LoadExternalTransferSettings()
+}
+
+ApplyCommittedSettings(c, plan, previous, rollback) {
+    global Workspaces, ActiveWorkspaceId, CurrentConfigFingerprint
+    global ConfiguredHotkey, ActiveHotkey, ActiveWorkspaceHotkeys
+    global WindowMode, ShowRecentSidebar, PanelVisible
+    global PanelRenderSignature, RecentRenderSignature, CurrentScanComplete
+    global InactiveScanJob
+    if plan.Reload
+        LoadSettings()
+    else
+        ApplySettingsScalarChanges(c, plan.Entries)
+    ; Startup is an external write, not an unconditional side effect of
+    ; editing a display field. A failure is a failed settings commit.
+    if plan.Entries.Has("StartupEnabled")
+        ApplyStartupShortcut(ReadStartupEnabled(), true)
+    if plan.Entries.Has("WindowMode") || WindowMode != previous.WindowMode {
+        ApplyWindowMode()
+        UpdateWindowModeButton()
+    }
+    mainChanged := plan.Entries.Has("Hotkey")
+        || ConfiguredHotkey != previous.Hotkey
+    workspaceChanged := SettingsWorkspaceHotkeySignature(Workspaces)
+        != previous.WorkspaceHotkeys
+    if mainChanged {
+        InstallHotkey(ConfiguredHotkey, true)
+        BuildTrayMenu()
+    }
+    if mainChanged || workspaceChanged || (rollback && previous.WorkspaceBindingsTouched) {
+        previous.WorkspaceBindingsTouched := true
+        InstallWorkspaceHotkeys(true)
+    }
+
+    activeChanged := previous.Fingerprint != CurrentConfigFingerprint
+        || StrLower(previous.WorkspaceId) != StrLower(ActiveWorkspaceId)
+    presentationChanged := plan.Reload
+        && previous.Presentation != SettingsActivePresentationSignature()
+    if plan.Redraw || activeChanged || presentationChanged || (rollback && plan.Reload) {
+        phase := MainHotkeyTraceBegin("settings-redraw")
+        try {
+            ; A hidden view is invalidated now and rebuilt by the existing
+            ; show path. Visible views must reflect committed display settings.
+            PanelRenderSignature := ""
+            RecentRenderSignature := ""
+            if PanelVisible {
+                PopulatePanel()
+                PopulateRecentSidebar()
+                RequestNativeLayout()
+            }
+        } finally MainHotkeyTraceEnd(phase)
+    }
+
+    if plan.Reload {
+        current := SettingsWorkspaceFingerprints()
+        for workspace in Workspaces {
+            key := StrLower(workspace.Id)
+            if !previous.Fingerprints.Has(key)
+                || current[key] != previous.Fingerprints[key] {
+                for source in workspace.Sources
+                    MarkWorkspaceSourceDirty(workspace.Id, source.SourceId)
+            }
+        }
+        if IsObject(InactiveScanJob) {
+            key := StrLower(InactiveScanJob.WorkspaceId)
+            if !current.Has(key) || current[key] != InactiveScanJob.Fingerprint
+                CancelInactiveWorkspaceScan(false)
+        }
+    }
+    previous.Refresh := activeChanged
+    previous.RecentRefresh := ShowRecentSidebar && !previous.Recent
+    previous.Watchers := plan.Reload || ShowRecentSidebar != previous.Recent
+    if rollback {
+        ; Recover any invalidated active snapshot after restoring the old
+        ; configuration. Do not start a scan before restoration succeeds.
+        previous.Refresh := plan.Reload && !CurrentScanComplete
+        QueueSettingsContentRefresh(previous.Refresh, previous.Watchers,
+            previous.RecentRefresh)
+    }
+}
+
+SettingsRefreshState() {
+    static state := {Full: false, Watchers: false, Recent: false,
+        WorkspaceId: "", Fingerprint: ""}
+    return state
+}
+
+QueueSettingsContentRefresh(full, watchers, recent := false) {
+    global ActiveWorkspaceId, CurrentConfigFingerprint
+    if !full && !watchers && !recent
+        return
+    state := SettingsRefreshState()
+    if full {
+        state.Full := true
+        state.WorkspaceId := ActiveWorkspaceId
+        state.Fingerprint := CurrentConfigFingerprint
+    }
+    state.Watchers := state.Watchers || watchers
+    state.Recent := state.Recent || recent
+    SetTimer(RunSettingsContentRefresh, -1)
+}
+
+RunSettingsContentRefresh() {
+    global SettingsCommitInProgress, ActiveWorkspaceId, CurrentConfigFingerprint
+    global ShowRecentSidebar, PanelVisible
+    if SettingsCommitInProgress {
+        SetTimer(RunSettingsContentRefresh, -30)
+        return
+    }
+    state := SettingsRefreshState()
+    full := state.Full && StrLower(state.WorkspaceId) = StrLower(ActiveWorkspaceId)
+        && state.Fingerprint = CurrentConfigFingerprint
+    watchers := state.Watchers
+    recent := state.Recent && ShowRecentSidebar
+    state.Full := false, state.Watchers := false, state.Recent := false
+    phase := MainHotkeyTraceBegin("settings-scan-dispatch")
+    try {
+        if watchers
+            ReconcileSourceWatchers()
+        if full
+            StartBackgroundScan(0, "settings", ShowRecentSidebar)
+        else if recent
+            StartBackgroundScan(Map(), "settings-recent", true)
+        if !PanelVisible
+            QueueInactiveWorkspaceScans()
+    } finally MainHotkeyTraceEnd(phase)
 }
 
 CanRegisterSettingsHotkey(candidate, current) {
@@ -4344,187 +4915,136 @@ RestoreConfigBackupToTemp(tempPath) {
     FileCopy(backupPath, tempPath, 1)
 }
 
-WriteSettingsDraft(draft, tempPath) {
+WriteSettingsDraft(draft, plan, tempPath) {
     global OPEN_MODE_DOUBLE, CONFIG_VERSION
     doc := OpenPopDropConfig(tempPath)
     g := draft.General
-    doc.SetValue("General", "OpenFileMode",
-        ParseGlobalOpenFileMode(g.OpenFileMode), 1)
-    doc.SetValue("General", "DefaultContextMenu",
-        ParseDefaultContextMenu(g.DefaultContextMenu), 1)
-    doc.SetValue("General", "Hotkey", g.Hotkey, 1)
-    doc.SetValue("General", "StartupEnabled", g.StartupEnabled ? "1" : "0", 1)
-    doc.SetValue("General", "DoubleHotkeyWorkspaceId",
-        g.DoubleHotkeyWorkspaceId, 1)
-    doc.SetValue("General", "MainHotkeyWorkspaceMode",
-        ParseMainHotkeyWorkspaceMode(g.MainHotkeyWorkspaceMode), 1)
-    doc.SetValue("General", "LastFileWorkspaceId",
-        ResolveFileWorkspaceId(
-            g.LastFileWorkspaceId, draft.Workspaces,
-            ResolveDefaultWorkspaceId(draft.Workspaces)), 1)
-    doc.SetValue("General", "WindowMode", g.WindowMode, 1)
-    doc.SetValue("General", "EscapeHidesPanel",
-        g.EscapeHidesPanel ? "1" : "0", 1)
-    doc.SetValue("General", "MaxFilesPerFolder", g.MaxFilesPerFolder, 1)
-    doc.SetValue("General", "SortMode", g.SortMode, 1)
-    doc.SetValue("General", "ShowRecentSidebar",
-        g.ShowRecentSidebar ? "1" : "0", 1)
-    doc.SetValue("General", "ContentUpdateMode",
-        g.ContentUpdateMode, 1)
-    doc.SetValue("General", "UiScale", g.UiScaleMode, 1)
-    doc.SetValue("General", "WindowWidth", g.WindowWidth, 1)
-    doc.SetValue("General", "WindowHeight", g.WindowHeight, 1)
-    doc.SetValue("General", "ThumbnailPolicy", g.ThumbnailPolicy, 1)
-    doc.SetValue("General", "ThumbnailSize", g.ThumbnailSize, 1)
-    doc.SetValue("General", "ThumbnailHorizontalGap",
-        g.ThumbnailHorizontalGap, 1)
-    doc.SetValue("General", "ThumbnailVerticalGap",
-        g.ThumbnailVerticalGap, 1)
-    doc.SetValue("General", "FileViewGroupTopSpacing",
-        g.FileViewGroupTopSpacing, 1)
-    doc.SetValue("General", "FileViewGroupBottomSpacing",
-        g.FileViewGroupBottomSpacing, 1)
-    doc.SetValue("General", "ThumbnailTextLines",
-        g.ThumbnailTextLines, 1)
-    doc.SetValue("General", "TextBlockCardWidth",
-        g.TextBlockCardWidth, 1)
-    doc.SetValue("General", "TextBlockCardHeight",
-        g.TextBlockCardHeight, 1)
-    doc.SetValue("General", "RecentFileCount", g.RecentFileCount, 1)
-    doc.SetValue("ExternalTransfer", "EnablePublicUrlFallback",
-        g.EnablePublicUrlFallback ? "1" : "0", 1)
-    doc.SetValue("ExternalTransfer", "AllowHttp",
-        g.AllowHttp ? "1" : "0", 1)
-    doc.SetValue("ExternalTransfer", "MaxConcurrent",
-        g.TransferMaxConcurrent, 1)
-    doc.SetValue("ExternalTransfer", "ShowCompletionNotifications",
-        g.ShowCompletionNotifications ? "1" : "0", 1)
-    doc.SetValue("FileManager", "Provider",
-        ParseFileManagerProvider(g.FileManagerProvider), 1)
-    doc.SetValue("FileManager", "Executable",
-        NormalizeFileManagerExecutableForSave(
-            g.FileManagerProvider, g.FileManagerExecutable), 1)
-    doc.SetValue("Preview", "Enabled",
-        g.PreviewEnabled ? "1" : "0", 1)
-    doc.SetValue("Preview", "Side", g.PreviewSide, 1)
-    doc.SetValue("Preview", "CacheEnabled",
-        g.PreviewCacheEnabled ? "1" : "0", 1)
-    doc.SetValue("Preview", "DocumentEnabled",
-        g.PreviewDocumentEnabled ? "1" : "0", 1)
-    doc.SetValue("Preview", "PdfEnabled",
-        g.PreviewPdfEnabled ? "1" : "0", 1)
-    doc.SetValue("Preview", "ShowFileInfo",
-        g.PreviewShowFileInfo ? "1" : "0", 1)
-    doc.SetValue("QuickPreview", "ExternalQuickPreviewProvider",
-        g.QuickPreviewProvider, 1)
-    doc.SetValue("QuickPreview", "SeerIntegrationEnabled",
-        g.SeerIntegrationEnabled ? "1" : "0", 1)
-    doc.SetValue("QuickPreview", "QuickLookPath",
-        g.QuickLookPath, 1)
-    noise := g.NoiseFilter
-    EnsureNoiseFilterConfigComments(doc)
-    noiseEntries := [{Key: "Enabled", Value: noise.Enabled ? "1" : "0"},
-        {Key: "HideHidden", Value: noise.HideHidden ? "1" : "0"},
-        {Key: "HideSystem", Value: noise.HideSystem ? "1" : "0"},
-        {Key: "HideTemporaryAttribute", Value: noise.HideTemporary ? "1" : "0"},
-        {Key: "HideIncompleteDownloads", Value: noise.HideIncompleteDownloads ? "1" : "0"},
-        {Key: "CustomPatternCount", Value: noise.CustomPatternTexts.Length}]
-    noiseKnownKeys := ["Enabled", "HideHidden", "HideSystem",
-        "HideTemporaryAttribute", "HideIncompleteDownloads", "CustomPatternCount"]
-    for entry in doc.GetEntries("NoiseFilter") {
-        if RegExMatch(entry.Key, "i)^CustomPattern\d+$")
-            noiseKnownKeys.Push(entry.Key)
-    }
-    for index, pattern in noise.CustomPatternTexts {
-        key := "CustomPattern" Format("{:03}", index)
-        noiseEntries.Push({Key: key, Value: pattern})
-        if !ValueInArray(key, noiseKnownKeys)
-            noiseKnownKeys.Push(key)
-    }
-    doc.ReplaceKnownKeys("NoiseFilter", noiseEntries, noiseKnownKeys, 1)
+    for name, entry in plan.Entries
+        doc.SetValue(entry.Section, entry.Key, entry.Value, 1)
+    if plan.Domains.Has("Noise") {
+        noise := g.NoiseFilter
+        EnsureNoiseFilterConfigComments(doc)
+        noiseEntries := [{Key: "Enabled", Value: noise.Enabled ? "1" : "0"},
+            {Key: "HideHidden", Value: noise.HideHidden ? "1" : "0"},
+            {Key: "HideSystem", Value: noise.HideSystem ? "1" : "0"},
+            {Key: "HideTemporaryAttribute", Value: noise.HideTemporary ? "1" : "0"},
+            {Key: "HideIncompleteDownloads", Value: noise.HideIncompleteDownloads ? "1" : "0"},
+            {Key: "CustomPatternCount", Value: noise.CustomPatternTexts.Length}]
+        noiseKnownKeys := ["Enabled", "HideHidden", "HideSystem",
+            "HideTemporaryAttribute", "HideIncompleteDownloads", "CustomPatternCount"]
+        for entry in doc.GetEntries("NoiseFilter") {
+            if RegExMatch(entry.Key, "i)^CustomPattern\d+$")
+                noiseKnownKeys.Push(entry.Key)
+        }
+        for index, pattern in noise.CustomPatternTexts {
+            key := "CustomPattern" Format("{:03}", index)
+            noiseEntries.Push({Key: key, Value: pattern})
+            if !ValueInArray(key, noiseKnownKeys)
+                noiseKnownKeys.Push(key)
+        }
+        doc.ReplaceKnownKeys("NoiseFilter", noiseEntries, noiseKnownKeys, 1)
 
-    oldWorkspaceIds := ParseStableIdOrder(
-        doc.GetValue("Workspaces", "Order", ""))
-    oldSourceIds := []
-    for workspaceId in oldWorkspaceIds {
-        for sourceId in ParseStableIdOrder(doc.GetValue(
-            "Workspace:" workspaceId, "SourceOrder", "")) {
-            if !ArrayContainsTextInsensitive(oldSourceIds, sourceId)
-                oldSourceIds.Push(sourceId)
-        }
     }
-    workspaceIds := []
-    activeSourceIds := Map()
-    for workspace in draft.Workspaces {
-        workspaceIds.Push(workspace.Id)
-        sourceIds := []
-        for source in workspace.Sources {
-            sourceIds.Push(source.SourceId)
-            activeSourceIds[StrLower(source.SourceId)] := true
-            sourceSection := "Source:" source.SourceId
-            doc.ReplaceKnownKeys(sourceSection,
-                SourceConfigEntries(source, workspace.Id),
-                SourceConfigKnownKeys(), 3)
-            WriteIgnorePatternSection(doc,
-                "SourceIgnore:" source.SourceId,
-                source.SourceCustomPatternTexts)
-            WriteSourcePathSection(doc,
-                "SourceExclude:" source.SourceId,
-                source.Path, source.ExcludedPaths)
-            WriteSourcePathSection(doc,
-                "SourceAllow:" source.SourceId,
-                source.Path, source.AllowedExcludedPaths)
-            WriteSourcePathSection(doc,
-                "SourceManualOrder:" source.SourceId,
-                source.Path, source.ManualOrder)
+    if plan.Domains.Has("Workspaces") {
+        doc.SetValue("General", "LastFileWorkspaceId",
+            ResolveFileWorkspaceId(
+                g.LastFileWorkspaceId, draft.Workspaces,
+                ResolveDefaultWorkspaceId(draft.Workspaces)), 1)
+        oldWorkspaceIds := ParseStableIdOrder(
+            doc.GetValue("Workspaces", "Order", ""))
+        oldSourceIds := []
+        for workspaceId in oldWorkspaceIds {
+            for sourceId in ParseStableIdOrder(doc.GetValue(
+                "Workspace:" workspaceId, "SourceOrder", "")) {
+                if !ArrayContainsTextInsensitive(oldSourceIds, sourceId)
+                    oldSourceIds.Push(sourceId)
+            }
         }
-        doc.ReplaceKnownKeys("Workspace:" workspace.Id, [
-            {Key: "Name", Value: workspace.Name},
-            {Key: "Type", Value: ParseWorkspaceType(workspace.Type)},
-            {Key: "Hotkey", Value: Trim(workspace.Hotkey)},
-            {Key: "SourceOrder", Value: JoinArray(sourceIds, ",")}
-        ], ["Name", "Type", "Hotkey", "SourceOrder"], 3)
-        WritePinnedPathsToDocument(doc,
-            "WorkspacePinned:" workspace.Id, workspace.PinnedPaths, 3)
-    }
-    doc.ReplaceKnownKeys("Workspaces", [
-        {Key: "Order", Value: JoinArray(workspaceIds, ",")},
-        {Key: "Active", Value: draft.CurrentWorkspaceId},
-        {Key: "PinnedScopeVersion", Value: "1"}
-    ], ["Order", "Active", "PinnedScopeVersion"], 3)
-    for workspaceId in oldWorkspaceIds {
-        if !ArrayContainsTextInsensitive(workspaceIds, workspaceId) {
-            doc.DeleteSection("Workspace:" workspaceId)
-            doc.DeleteSection("WorkspacePinned:" workspaceId)
+        workspaceIds := []
+        activeSourceIds := Map()
+        for workspace in draft.Workspaces {
+            workspaceIds.Push(workspace.Id)
+            sourceIds := []
+            for source in workspace.Sources {
+                sourceIds.Push(source.SourceId)
+                activeSourceIds[StrLower(source.SourceId)] := true
+                sourceSection := "Source:" source.SourceId
+                oldPath := doc.GetValue(sourceSection, "Path", "")
+                doc.ReplaceKnownKeys(sourceSection,
+                    SourceConfigEntries(source, workspace.Id),
+                    SourceConfigKnownKeys(), 3)
+                WriteIgnorePatternSection(doc,
+                    "SourceIgnore:" source.SourceId,
+                    source.SourceCustomPatternTexts)
+                WriteSourcePathSection(doc,
+                    "SourceExclude:" source.SourceId,
+                    source.Path, source.ExcludedPaths)
+                WriteSourcePathSection(doc,
+                    "SourceAllow:" source.SourceId,
+                    source.Path, source.AllowedExcludedPaths)
+                if !ArrayContainsTextInsensitive(oldSourceIds, source.SourceId)
+                    || !PathsEqual(NormalizePath(oldPath), source.Path) {
+                    WriteSourcePathSection(doc,
+                        "SourceManualOrder:" source.SourceId,
+                        source.Path, source.ManualOrder)
+                }
+            }
+            doc.ReplaceKnownKeys("Workspace:" workspace.Id, [
+                {Key: "Name", Value: workspace.Name},
+                {Key: "Type", Value: ParseWorkspaceType(workspace.Type)},
+                {Key: "Hotkey", Value: Trim(workspace.Hotkey)},
+                {Key: "SourceOrder", Value: JoinArray(sourceIds, ",")}
+            ], ["Name", "Type", "Hotkey", "SourceOrder"], 3)
+            if !ArrayContainsTextInsensitive(oldWorkspaceIds, workspace.Id)
+                WritePinnedPathsToDocument(doc,
+                    "WorkspacePinned:" workspace.Id, workspace.PinnedPaths, 3)
         }
-    }
-    for sourceId in oldSourceIds {
-        if !activeSourceIds.Has(StrLower(sourceId)) {
-            doc.DeleteSection("Source:" sourceId)
-            doc.DeleteSection("SourceExclude:" sourceId)
-            doc.DeleteSection("SourceAllow:" sourceId)
-            doc.DeleteSection("SourceIgnore:" sourceId)
-            doc.DeleteSection("SourceManualOrder:" sourceId)
+        doc.ReplaceKnownKeys("Workspaces", [
+            {Key: "Order", Value: JoinArray(workspaceIds, ",")},
+            {Key: "Active", Value: draft.CurrentWorkspaceId},
+            {Key: "PinnedScopeVersion", Value: "1"}
+        ], ["Order", "Active", "PinnedScopeVersion"], 3)
+        for workspaceId in oldWorkspaceIds {
+            if !ArrayContainsTextInsensitive(workspaceIds, workspaceId) {
+                doc.DeleteSection("Workspace:" workspaceId)
+                doc.DeleteSection("WorkspacePinned:" workspaceId)
+            }
         }
-    }
+        for sourceId in oldSourceIds {
+            if !activeSourceIds.Has(StrLower(sourceId)) {
+                doc.DeleteSection("Source:" sourceId)
+                doc.DeleteSection("SourceExclude:" sourceId)
+                doc.DeleteSection("SourceAllow:" sourceId)
+                doc.DeleteSection("SourceIgnore:" sourceId)
+                doc.DeleteSection("SourceManualOrder:" sourceId)
+            }
+        }
 
-    WriteOpenAppsToDocument(doc, draft.Applications)
-
-    favoriteEntries := []
-    labelEntries := []
-    for index, target in draft.CommonDestinations {
-        key := "Path" Format("{:03}", index)
-        favoriteEntries.Push({Key: key, Value: target.Path})
-        labelEntries.Push({Key: key, Value: target.Name})
     }
-    doc.ReplaceSection("TransferFavorites", favoriteEntries, 5)
-    doc.ReplaceSection("TransferFavoriteLabels", labelEntries, 5)
-    doc.SetValue("General", "TransferFavoritesInitialized", "1", 1)
-    doc.ReplaceSection("RecentTargets",
-        ConfigEntriesFromValues(draft.RecentDestinations, "Path"), 5)
-    doc.ReplaceSection("ExcludedFolderNames",
-        ConfigEntriesFromValues(draft.GlobalExcludedNames, "Name"), 6)
-    doc.SetValue("General", "GlobalExcludedNamesInitialized", "1", 1)
+    if plan.Domains.Has("Apps")
+        WriteOpenAppsToDocument(doc, draft.Applications)
+
+    if plan.Domains.Has("Favorites") {
+        favoriteEntries := []
+        labelEntries := []
+        for index, target in draft.CommonDestinations {
+            key := "Path" Format("{:03}", index)
+            favoriteEntries.Push({Key: key, Value: target.Path})
+            labelEntries.Push({Key: key, Value: target.Name})
+        }
+        doc.ReplaceSection("TransferFavorites", favoriteEntries, 5)
+        doc.ReplaceSection("TransferFavoriteLabels", labelEntries, 5)
+        doc.SetValue("General", "TransferFavoritesInitialized", "1", 1)
+    }
+    if plan.Domains.Has("Recent") {
+        doc.ReplaceSection("RecentTargets",
+            ConfigEntriesFromValues(draft.RecentDestinations, "Path"), 5)
+    }
+    if plan.Domains.Has("Excluded") {
+        doc.ReplaceSection("ExcludedFolderNames",
+            ConfigEntriesFromValues(draft.GlobalExcludedNames, "Name"), 6)
+        doc.SetValue("General", "GlobalExcludedNamesInitialized", "1", 1)
+    }
     doc.SetValue("General", "ConfigVersion", CONFIG_VERSION, 1)
     doc.Save()
 }

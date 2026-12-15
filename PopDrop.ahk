@@ -34,6 +34,7 @@ global UI_SCALE_200 := "200"
 ; must never be re-entered by another AutoHotkey thread while its baseline is
 ; being compared and atomically replaced.
 global ConfigEditInProgress := false
+global SettingsCommitInProgress := false
 global ConfigEditSerial := 0
 global LoadedConfigStamp := ""
 
