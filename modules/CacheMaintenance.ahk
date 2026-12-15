@@ -50,6 +50,8 @@ RunCacheMaintenanceOpportunity(generation, opportunityDate) {
     global PanelVisible, CacheMaintenanceGeneration, CacheMaintenanceTimer
     global CacheMaintenanceRunning, CacheMaintenanceYieldRequested
     global CacheMaintenanceCompletedDate
+    traceToken := MainHotkeyTraceBegin("cache-maintenance")
+    try {
     if generation != CacheMaintenanceGeneration || PanelVisible
         return false
     ; An opportunity never crosses midnight on its own. A new natural day
@@ -81,6 +83,7 @@ RunCacheMaintenanceOpportunity(generation, opportunityDate) {
     CacheMaintenanceTimer := 0
     CacheMaintenanceWriteCompletion(opportunityDate, result)
     return true
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 CacheMaintenanceHigherPriorityWorkActive() {

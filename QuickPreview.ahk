@@ -259,6 +259,8 @@ CloseExternalQuickPreview(sendClose := true, restoreFocus := true) {
     global QuickViewOpenedAt, QuickViewRequestedAt
     global QuickPreviewRequestedPath, QuickPreviewPendingSeerPath
     global QuickPreviewProviderWasVisible
+    traceToken := MainHotkeyTraceBegin("external-preview-close")
+    try {
     if !QuickViewActive
         return false
     if sendClose {
@@ -285,6 +287,7 @@ CloseExternalQuickPreview(sendClose := true, restoreFocus := true) {
     QuickPreviewResetSessionTracking()
     EndAutoHidePause()
     return true
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 QuickPreviewBeginSession() {

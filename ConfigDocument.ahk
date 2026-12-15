@@ -89,6 +89,12 @@ class PopDropConfigDocument {
     }
 
     NormalizeManagedSections() {
+        ; The usual state-save opens an already canonical document twice.
+        ; Check the complete order in one section pass instead of invoking
+        ; SectionNeedsMove (which repeatedly scans the document) for every
+        ; managed section. The original move algorithm remains the repair path.
+        if this.ManagedSectionsOrdered()
+            return
         ; Re-evaluate after every move. This converges quickly and avoids stale
         ; line indexes while retaining the relative order of equal-rank blocks.
         Loop 4 {
@@ -105,6 +111,28 @@ class PopDropConfigDocument {
                 return
         }
         throw Error("配置节顺序无法收敛；配置可能含有冲突的节名。")
+    }
+
+    ManagedSectionsOrdered() {
+        highestRank := Map()
+        seenManaged := Map()
+        for info in this.GetSectionInfos() {
+            expectedArea := this.AreaForSection(info.Name)
+            rank := this.RankForSection(info.Name)
+            if expectedArea {
+                folded := StrLower(info.Name)
+                if seenManaged.Has(folded)
+                    throw Error("重复配置节：[" info.Name "]")
+                seenManaged[folded] := true
+                if info.Area != expectedArea
+                    || highestRank.Get(info.Area, 0) > rank
+                    return false
+            }
+            ; Include unmanaged sections in the preceding-rank check:
+            ; SectionNeedsMove also compares against unknown sections.
+            highestRank[info.Area] := Max(highestRank.Get(info.Area, 0), rank)
+        }
+        return true
     }
 
     GetValue(section, key, default := "") {
@@ -342,14 +370,13 @@ class PopDropConfigDocument {
 
     SectionNeedsMove(section, area) {
         info := this.RequireUniqueSection(section)
-        currentArea := this.AreaAt(info.Header)
-        if currentArea != area
+        if info.Area != area
             return true
         rank := this.RankForSection(section)
         for other in this.GetSectionInfos() {
             if other.Header >= info.Header
                 break
-            if this.AreaAt(other.Header) = area
+            if other.Area = area
                 && this.RankForSection(other.Name) > rank
                 return true
         }
@@ -392,7 +419,7 @@ class PopDropConfigDocument {
         for info in this.GetSectionInfos() {
             if info.Header >= areaEnd
                 break
-            if this.AreaAt(info.Header) = area
+            if info.Area = area
                 && this.RankForSection(info.Name) > rank
                 return info.Header
         }
@@ -559,24 +586,29 @@ class PopDropConfigDocument {
 
     GetSectionInfos() {
         result := []
-        headers := []
+        current := 0
+        area := 0
+        ; One pass provides both section boundaries and their enclosing
+        ; area. A section ends at the next header OR the first area marker,
+        ; just as before. No cached indexes survive a mutation of Lines.
         for index, line in this.Lines {
             name := this.ParseSectionLine(line)
-            if name != ""
-                headers.Push({Name: name, Header: index})
-        }
-        for index, header in headers {
-            ending := index < headers.Length
-                ? headers[index + 1].Header - 1 : this.Lines.Length
-            ; Explicit area markers terminate the preceding section.
-            Loop ending - header.Header {
-                candidate := header.Header + A_Index
-                if this.ParseAreaMarker(this.Lines[candidate]) {
-                    ending := candidate - 1
-                    break
-                }
+            if name != "" {
+                if IsObject(current)
+                    current.End := index - 1
+                current := {Name: name, Header: index,
+                    End: this.Lines.Length, Area: area}
+                result.Push(current)
+                continue
             }
-            result.Push({Name: header.Name, Header: header.Header, End: ending})
+            marker := this.ParseAreaMarker(line)
+            if marker {
+                if IsObject(current) {
+                    current.End := index - 1
+                    current := 0
+                }
+                area := marker
+            }
         }
         return result
     }
@@ -644,7 +676,7 @@ class PopDropConfigDocument {
                 seenKeys[foldedKey] := true
             }
             expectedArea := this.AreaForSection(info.Name)
-            if expectedArea && this.AreaAt(info.Header) != expectedArea
+            if expectedArea && info.Area != expectedArea
                 throw Error("配置节位置错误：[" info.Name "] 应位于第 "
                     expectedArea " 区。")
         }

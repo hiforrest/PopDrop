@@ -618,7 +618,7 @@ InjectCapturedTextBlock(path, target) {
 }
 
 QueueTextBlockSearchIndex(paths) {
-    global TextBlockSearchQueue, TextBlockSearchIndex
+    global TextBlockSearchQueue, TextBlockSearchIndex, PanelVisible
     pending := Map()
     for path in TextBlockSearchQueue
         pending[PathKey(path)] := true
@@ -635,7 +635,7 @@ QueueTextBlockSearchIndex(paths) {
             pending[key] := true
         }
     }
-    if TextBlockSearchQueue.Length
+    if PanelVisible && TextBlockSearchQueue.Length
         SetTimer(BuildNextTextBlockSearchIndex, 10)
 }
 
@@ -645,25 +645,49 @@ TextBlockSearchStamp(path) {
         return "missing"
 }
 
+ResumeVisibleTextBlockSearchIndex() {
+    global PanelVisible, TextBlockSearchQueue
+    if PanelVisible && IsTextWorkspace() && TextBlockSearchQueue.Length
+        SetTimer(BuildNextTextBlockSearchIndex, 10)
+}
+
 BuildNextTextBlockSearchIndex() {
     global TextBlockSearchQueue, TextBlockSearchIndex, TextBlockSearchQuery
-    global TextBlockSearchTitleOnly
-    if !TextBlockSearchQueue.Length {
+    global TextBlockSearchTitleOnly, PanelVisible, MainHotkeyActionRunning
+    if !PanelVisible || !TextBlockSearchQueue.Length {
         SetTimer(BuildNextTextBlockSearchIndex, 0)
         return
     }
-    path := TextBlockSearchQueue.RemoveAt(1)
-    key := PathKey(path)
+    if MainHotkeyActionRunning
+        return
+    ; Capture both objects together: reading a text file may be interrupted
+    ; by a workspace switch. Never publish its body into the new view.
+    previousCritical := A_IsCritical
+    Critical("On")
     try {
-        body := ReadTextBlock(path, 2097152)
-        TextBlockSearchIndex[key] := {
-            Body: StrLower(body), Stamp: TextBlockSearchStamp(path)}
-    } catch {
-        TextBlockSearchIndex[key] := {
-            Body: "", Stamp: TextBlockSearchStamp(path)}
-    }
-    if TextBlockSearchQuery != "" && !TextBlockSearchTitleOnly
-        ScheduleTextBlockSearchRefresh()
+        if !PanelVisible || !TextBlockSearchQueue.Length
+            return
+        queue := TextBlockSearchQueue
+        index := TextBlockSearchIndex
+        path := queue.RemoveAt(1)
+    } finally Critical(previousCritical)
+    key := PathKey(path)
+    trace := MainHotkeyTraceBegin("text-index-read")
+    try {
+        try {
+            body := ReadTextBlock(path, 2097152)
+            entry := {Body: StrLower(body), Stamp: TextBlockSearchStamp(path)}
+        } catch {
+            entry := {Body: "", Stamp: TextBlockSearchStamp(path)}
+        }
+    } finally MainHotkeyTraceEnd(trace)
+    Critical("On")
+    try {
+        index[key] := entry
+        if PanelVisible && ObjPtr(index) = ObjPtr(TextBlockSearchIndex)
+            && TextBlockSearchQuery != "" && !TextBlockSearchTitleOnly
+            ScheduleTextBlockSearchRefresh()
+    } finally Critical(previousCritical)
 }
 
 ScheduleTextBlockSearchRefresh() {

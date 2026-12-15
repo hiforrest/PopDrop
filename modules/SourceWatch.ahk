@@ -122,6 +122,8 @@ ReconcileSourceWatchers(force := false) {
     global SourceWatcherSignature, SourceWatcherDefinitions, SourceWatchers
     global WorkspaceUnmonitoredSourceKeys, WorkspaceSourceHealth
     global Workspaces, ShowRecentSidebar, CacheDir
+    traceToken := MainHotkeyTraceBegin("watcher-reconcile")
+    try {
     signature := SourceWatcherSettingsSignature()
     if !force && signature = SourceWatcherSignature
         return
@@ -189,6 +191,7 @@ ReconcileSourceWatchers(force := false) {
     if SourceWatchers.Count
         SetTimer(PollSourceWatchers, 150)
     SchedulePendingSourceWatcherFlush()
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 SchedulePendingSourceWatcherFlush() {
@@ -255,6 +258,8 @@ IssueSourceWatchRead(watcher) {
 
 PollSourceWatchers() {
     global SourceWatchers
+    traceToken := MainHotkeyTraceBegin("source-watch-poll")
+    try {
     failedKeys := []
     for key, watcher in SourceWatchers {
         waitResult := DllCall("kernel32\WaitForSingleObject",
@@ -287,6 +292,7 @@ PollSourceWatchers() {
         ScheduleSourceWatcherReopen()
     if !SourceWatchers.Count
         SetTimer(PollSourceWatchers, 0)
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 QueueSourceWatcherChange(watcher, state := "Dirty") {
@@ -311,12 +317,15 @@ QueueSourceWatcherChange(watcher, state := "Dirty") {
 FlushSourceWatcherChanges() {
     global ActiveWorkspaceId, SourceWatcherRecentDirty, ShowRecentSidebar
     global SourceWatcherRefreshPending
+    traceToken := MainHotkeyTraceBegin("source-watch-flush")
+    try {
     sourceKeys := GetWorkspaceRefreshSourceKeys(ActiveWorkspaceId, false)
     includeRecent := SourceWatcherRecentDirty && ShowRecentSidebar
     SourceWatcherRefreshPending := false
     if sourceKeys.Count || includeRecent
         StartBackgroundScan(sourceKeys, "watch", includeRecent)
     QueueInactiveWorkspaceScans()
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 ScheduleSourceWatcherReopen() {
@@ -429,7 +438,10 @@ SeedWorkspaceCalibrationDirty() {
 RunPendingConsistencyCheckAfterHide() {
     global ConsistencyCheckPending, LastConsistencyBucket
     global ConsistencyCheckMinutes, ProcessStartedAt, ActiveWorkspaceId
-    if !ConsistencyCheckPending
+    global PanelVisible
+    traceToken := MainHotkeyTraceBegin("consistency-check")
+    try {
+    if PanelVisible || !ConsistencyCheckPending
         return
     ConsistencyCheckPending := false
     sourceKeys := GetWorkspaceRefreshSourceKeys(ActiveWorkspaceId, true)
@@ -439,4 +451,5 @@ RunPendingConsistencyCheckAfterHide() {
         elapsedMinutes := DateDiff(A_Now, ProcessStartedAt, "Minutes")
         LastConsistencyBucket := Floor(elapsedMinutes / ConsistencyCheckMinutes)
     }
+    } finally MainHotkeyTraceEnd(traceToken)
 }

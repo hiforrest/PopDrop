@@ -535,7 +535,8 @@ RequestActivateWorkspace(workspaceId, origin := "main") {
     return ActivateWorkspace(workspaceId)
 }
 
-ActivateWorkspace(workspaceId) {
+ActivateWorkspace(workspaceId, mainHotkeyAction := 0) {
+    global MainHotkeyInput
     global ActiveWorkspaceId, ActiveWorkspaceType
     global PanelVisible, StatusKind, FileView
     global LastFileWorkspaceId
@@ -547,6 +548,8 @@ ActivateWorkspace(workspaceId) {
     global WORKSPACE_POST_PAINT_DELAY_MS
     global LastWorkspaceTabMessageLagMs, LastWorkspaceTabQueuedTick
     global LastWorkspaceTabQueuedId
+    traceToken := MainHotkeyTraceBegin("workspace-activate")
+    try {
     switchStartedTick := A_TickCount
     messageLagMs := -1
     dispatchLagMs := -1
@@ -560,6 +563,11 @@ ActivateWorkspace(workspaceId) {
     bindMs := 0
     viewMs := 0
     hotViewReady := false
+    if IsObject(mainHotkeyAction) {
+        if !MainHotkeyInput.IsCurrent(mainHotkeyAction)
+            return false
+    } else
+        ResetMainHotkeyGesture(0, "manual-activation")
     found := FindWorkspace(workspaceId)
     if !IsObject(found)
         return false
@@ -620,7 +628,18 @@ ActivateWorkspace(workspaceId) {
         recoveredPreviousView := RecoverPreviousWorkspaceAfterSwitchFailure(
             previousWorkspaceId)
     } finally {
-        Critical(previousCritical)
+        try {
+            ; Binding and rollback do not update recent Files. Only a
+            ; successful activation result is allowed to commit the memory.
+            RememberSuccessfulFileWorkspace(found.Value,
+                !IsObject(switchError))
+            if !IsObject(switchError) {
+                ScheduleActiveWorkspacePersistence(
+                    ActiveWorkspaceId, LastFileWorkspaceId)
+            }
+        } finally {
+            Critical(previousCritical)
+        }
         ; Hot-view hits swap the native ListView HWND without PopulatePanel(),
         ; so preview identity must advance on every workspace transition.
         PreviewInvalidateList("workspace")
@@ -641,10 +660,6 @@ ActivateWorkspace(workspaceId) {
             : "工作区切换失败，请重试")
         return false
     }
-    ; Persist only after the new workspace has completed its synchronous paint.
-    ; The shared timer makes rapid A -> B -> C switching write only C.
-    ScheduleActiveWorkspacePersistence(
-        ActiveWorkspaceId, LastFileWorkspaceId)
     ; Recent/sidebar maintenance and source reconciliation are not required to
     ; expose an already-rendered hot view.  Queue them after returning to the
     ; message loop so a burst of clicks can commit the next target first.
@@ -653,6 +668,10 @@ ActivateWorkspace(workspaceId) {
             : MainHotkeyDoubleTolerance() + 40,
         WorkspaceViewNeedsDeferredRefresh)
     totalMs := ElapsedTickMilliseconds(switchStartedTick, A_TickCount)
+    MainHotkeyTraceMark("workspace-switch-result",
+        "hot=" (hotViewReady ? 1 : 0)
+        . ";remember_ms=" rememberMs ";bind_ms=" bindMs
+        . ";view_ms=" viewMs ";total_ms=" totalMs)
     if !hotViewReady || totalMs >= 32 || messageLagMs >= 32
         QueueWorkspacePerformanceTrace("switch",
             "workspace=" workspaceId "`thot=" (hotViewReady ? 1 : 0)
@@ -661,6 +680,7 @@ ActivateWorkspace(workspaceId) {
             . "`trememberMs=" rememberMs "`tbindMs=" bindMs
             . "`tviewMs=" viewMs "`ttotalMs=" totalMs)
     return true
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 RecoverPreviousWorkspaceAfterSwitchFailure(previousWorkspaceId) {
@@ -771,6 +791,8 @@ FinishWorkspaceActivation(workspaceId, generation) {
     global ScanResultLoaded, CurrentScanComplete, ContentUpdateMode
     global CONTENT_UPDATE_ACCURACY, ShowRecentSidebar, SourceWatcherRecentDirty
     global WORKSPACE_SCAN_START_DELAY_MS
+    traceToken := MainHotkeyTraceBegin("workspace-maintenance")
+    try {
     if generation != WorkspaceActivationMaintenanceGeneration
         return false
     if StrLower(workspaceId) != StrLower(WorkspaceActivationMaintenanceWorkspaceId)
@@ -805,6 +827,7 @@ FinishWorkspaceActivation(workspaceId, generation) {
         try SetUserStatus("内容已显示，后台刷新失败；可点击刷新重试")
         return false
     }
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 StartWorkspaceActivationScan(workspaceId, generation, refreshKeys,
@@ -1008,7 +1031,7 @@ RememberActiveWorkspaceFileView() {
 }
 
 ActivateWorkspaceFileView() {
-    global ActiveWorkspaceId, ActiveWorkspaceType
+    global ActiveWorkspaceId, ActiveWorkspaceType, PanelVisible
     global FileView, WorkspaceFileViewStates
     global ItemPaths, ItemLabels, ItemFolderPaths, ItemKinds, ItemOpenContexts
     global GroupFolderPaths, GroupDropTargets, SelectedFilePaths
@@ -1025,6 +1048,8 @@ ActivateWorkspaceFileView() {
     global WorkspaceViewNeedsDeferredRefresh
     global SaveDialogTaskLinksVisible
     global WorkspaceSwitchRecoveryActive
+    traceToken := MainHotkeyTraceBegin("hot-view-activate")
+    try {
 
     WorkspaceViewNeedsDeferredRefresh := false
     oldView := FileView
@@ -1145,6 +1170,11 @@ ActivateWorkspaceFileView() {
         && presentable
         && state.RenderRevision = CurrentScanRevision
     WorkspaceViewNeedsDeferredRefresh := presentable && !hotViewCurrent
+    MainHotkeyTraceMark("hot-view-result",
+        "presentable=" (presentable ? 1 : 0)
+        . ";current=" (hotViewCurrent ? 1 : 0)
+        . ";cached=" (IsSet(state) ? 1 : 0)
+        . ";layout_match=" (layoutMatches ? 1 : 0))
     FileView.Visible := presentable
     if presentable {
         ; The cached native group tasks were validated against the current
@@ -1155,10 +1185,11 @@ ActivateWorkspaceFileView() {
             SaveDialogTaskLinksVisible ? 250 : 0)
         if ThumbnailEnhanceQueue.Length
             SetTimer(EnhanceNextThumbnail, -1)
-        if TextBlockSearchQueue.Length
-            SetTimer(BuildNextTextBlockSearchIndex, -1)
+        if PanelVisible && TextBlockSearchQueue.Length
+            SetTimer(BuildNextTextBlockSearchIndex, 10)
     }
     return presentable
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 WorkspaceFileViewLayoutSignature() {
@@ -1182,6 +1213,8 @@ WorkspaceFileViewLayoutSignature() {
 
 CommitWorkspaceSwitchVisuals() {
     global Panel, FileView, WorkspaceSwitchFastVisualCommit
+    traceToken := MainHotkeyTraceBegin("workspace-visual-commit")
+    try {
     fastCommit := WorkspaceSwitchFastVisualCommit
     ; Consume this one-shot decision immediately. An exception, a hidden-panel
     ; activation or an unrelated later call must use the full fallback.
@@ -1244,6 +1277,7 @@ CommitWorkspaceSwitchVisuals() {
         "ptr", 0, "uint", redrawFlags, "int")
     InvalidateWorkspaceChromeAfterSwitch()
     return true
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 InvalidateWorkspaceChromeAfterSwitch() {
@@ -1264,7 +1298,6 @@ InvalidateWorkspaceChromeAfterSwitch() {
 
 BindRuntimeWorkspace(workspace) {
     global ActiveWorkspaceId, ActiveWorkspaceName, ActiveWorkspaceType
-    global LastFileWorkspaceId, WORKSPACE_TYPE_FILES
     global FolderSettings, PinnedPaths, LastValidFolderSettings
     global LastValidWorkspaceId, ConfigErrors, ConfigErrorsShown
     global CurrentConfigFingerprint, CurrentScanResult, ScanResultLoaded
@@ -1272,6 +1305,8 @@ BindRuntimeWorkspace(workspace) {
     global CurrentHiddenBySource, WorkspaceScanSnapshots
     global CacheDir, CacheFilePath
     global PanelRenderSignature, RecentRenderSignature
+    traceToken := MainHotkeyTraceBegin("workspace-bind")
+    try {
 
     if !IsObject(workspace) || workspace.Id = ""
         return false
@@ -1284,8 +1319,6 @@ BindRuntimeWorkspace(workspace) {
     ActiveWorkspaceType := workspace.Type
     FolderSettings := workspace.SourceRefs
     PinnedPaths := workspace.PinnedPaths
-    if ParseWorkspaceType(workspace.Type) = WORKSPACE_TYPE_FILES
-        LastFileWorkspaceId := workspace.Id
 
     ConfigErrorsShown := false
     ConfigErrors := HasProp(workspace, "RuntimeErrors")
@@ -1331,6 +1364,7 @@ BindRuntimeWorkspace(workspace) {
         != ParseWorkspaceType(workspace.Type)
     SyncWorkspaceControls(false, typeChanged)
     return true
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 DeferPendingCurrentScanCacheWrite() {
@@ -1363,6 +1397,8 @@ QueueDeferredWorkspaceSnapshotWrite(result, workspaceId, fingerprint) {
 
 FlushDeferredWorkspaceSnapshotWrites(force := false) {
     global DeferredWorkspaceSnapshotWrites, PanelVisible
+    traceToken := MainHotkeyTraceBegin("snapshot-flush")
+    try {
     if !DeferredWorkspaceSnapshotWrites.Count
         return true
     if PanelVisible && !force {
@@ -1378,6 +1414,7 @@ FlushDeferredWorkspaceSnapshotWrites(force := false) {
             success := false
     }
     return success
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 CancelStaleWorkspaceWorker() {
@@ -1386,6 +1423,8 @@ CancelStaleWorkspaceWorker() {
     global PendingScanSourceKeys, PendingIncludeRecent
     global InactiveScanJob
     global PanelVisible
+    traceToken := MainHotkeyTraceBegin("worker-cancel-stale")
+    try {
     if IsObject(InactiveScanJob)
         && StrLower(InactiveScanJob.WorkspaceId) = StrLower(ActiveWorkspaceId)
         CancelInactiveWorkspaceScan(false)
@@ -1413,6 +1452,7 @@ CancelStaleWorkspaceWorker() {
     PendingFullRefresh := false
     PendingScanSourceKeys := Map()
     PendingIncludeRecent := false
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 ScheduleActiveWorkspacePersistence(workspaceId, lastFileWorkspaceId) {
@@ -1435,6 +1475,8 @@ PersistPendingActiveWorkspaceState(force := false, *) {
     global PendingLastFileWorkspacePersistId
     global ActiveWorkspacePersistAttempts
     global PanelVisible
+    traceToken := MainHotkeyTraceBegin("workspace-state-save")
+    try {
     workspaceId := PendingActiveWorkspacePersistId
     lastFileWorkspaceId := PendingLastFileWorkspacePersistId
     if workspaceId = ""
@@ -1459,6 +1501,7 @@ PersistPendingActiveWorkspaceState(force := false, *) {
         ActiveWorkspacePersistAttempts := 0
     }
     return true
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 FlushPendingActiveWorkspacePersistence(throwOnFailure := false) {
@@ -1473,11 +1516,17 @@ FlushPendingActiveWorkspacePersistence(throwOnFailure := false) {
 }
 
 WriteActiveWorkspaceState(workspaceId, lastFileWorkspaceId, tempPath) {
-    doc := OpenPopDropConfig(tempPath)
-    doc.SetValue("Workspaces", "Active", workspaceId, 3)
-    doc.SetValue("General", "LastFileWorkspaceId",
-        lastFileWorkspaceId, 1)
-    doc.Save()
+    phase := MainHotkeyTraceBegin("state-doc-open")
+    try doc := OpenPopDropConfig(tempPath)
+    finally MainHotkeyTraceEnd(phase)
+    phase := MainHotkeyTraceBegin("state-doc-edit")
+    try {
+        doc.SetValue("Workspaces", "Active", workspaceId, 3)
+        doc.SetValue("General", "LastFileWorkspaceId", lastFileWorkspaceId, 1)
+    } finally MainHotkeyTraceEnd(phase)
+    phase := MainHotkeyTraceBegin("state-doc-save")
+    try doc.Save()
+    finally MainHotkeyTraceEnd(phase)
 }
 
 ApplyWindowMode() {
@@ -1673,7 +1722,6 @@ AutoHideExternalForegroundChanged(wParam, lParam, msg, hwnd) {
         StartAutoHideWatchdog()
         return
     }
-    CancelUncommittedMainHotkeyGesture()
     CancelFilePointerGesture()
     ; Repair a watchdog that an earlier hide/drag race may have stopped, then
     ; independently queue the decisive foreground check.
@@ -1705,7 +1753,6 @@ PanelActivationChanged(wParam, lParam, msg, hwnd) {
         return
 
     ; WA_INACTIVE = 0
-    CancelUncommittedMainHotkeyGesture()
     CancelFilePointerGesture()
     ScheduleAutoHideCheck(150)
 }
@@ -1942,211 +1989,189 @@ RequestExitPopDrop(*) {
 }
 
 InstallHotkey(newHotkey) {
-    global ActiveHotkey, ActiveHotkeyRelease, ConfiguredHotkey, ConfigPath
+    global ActiveHotkey, ActiveHotkeyRelease, ConfiguredHotkey
+    global MainHotkeyInput
     if newHotkey = ActiveHotkey
         return
 
-    ; T2 lets a second physical press enter the lightweight gesture collector
-    ; while the first thread is still presenting the native window.
-    try Hotkey(newHotkey, HandleMainHotkey, "On T2")
-    catch as err {
-        ShowPanelMsgBox("快捷键配置无效：" newHotkey "`n已改用 F2。`n`n" err.Message,
-            "PopDrop", "Icon!")
-        newHotkey := "F2"
-        ConfiguredHotkey := newHotkey
-        AtomicConfigSetValue("General", "Hotkey", newHotkey)
-        Hotkey(newHotkey, HandleMainHotkey, "On T2")
-    }
-
-    if ActiveHotkey != ""
-        try Hotkey(ActiveHotkey, "Off")
-    if ActiveHotkeyRelease != ""
-        try Hotkey(ActiveHotkeyRelease, "Off")
-    ActiveHotkey := newHotkey
-    ActiveHotkeyRelease := MainHotkeyReleaseName(newHotkey)
-    if ActiveHotkeyRelease != ""
-        Hotkey(ActiveHotkeyRelease, HandleMainHotkeyKeyUp, "On")
-}
-
-MainHotkeyReleaseName(hotkeyName) {
-    baseKey := MainHotkeyBaseKey(hotkeyName)
-    return baseKey = "" ? "" : "~*" baseKey " Up"
-}
-
-HandleMainHotkeyKeyUp(*) {
-    global MainHotkeyAwaitRelease
-    MainHotkeyAwaitRelease := false
-    SetTimer(MainHotkeyReleasePoll, 0)
-}
-
-HandleMainHotkey(*) {
-    global MainHotkeyFirstPressTick, MainHotkeyGestureGeneration
-    global MainHotkeyGestureArmed, MainHotkeySecondPressPending
-    global MainHotkeyAwaitRelease, MainHotkeyPhysicalKey, ConfiguredHotkey
-    global MainHotkeyClosedTick, PanelVisible
-    global PanelShowFinishGeneration
-    if MainHotkeyAwaitRelease
-        return
-
-    ; Suppress keyboard auto-repeat. A held F2 must never be interpreted as a
-    ; double press; a new gesture is accepted only after the physical key-up.
-    MainHotkeyPhysicalKey := MainHotkeyBaseKey(ConfiguredHotkey)
-    if MainHotkeyPhysicalKey != ""
-        && GetKeyState(MainHotkeyPhysicalKey, "P") {
-        MainHotkeyAwaitRelease := true
-        SetTimer(MainHotkeyReleasePoll, 5)
-    }
-
-    now := A_TickCount
-    tolerance := MainHotkeyDoubleTolerance()
-    ; T2 allows this collector to interrupt the first F2 thread. While that
-    ; thread is still showing the window FirstPressTick is intentionally zero;
-    ; an armed gesture with no tick is therefore an immediate valid second
-    ; edge, not a new single press.
-    if MainHotkeyGestureArmed {
-        elapsed := MainHotkeyFirstPressTick
-            ? ElapsedTickMilliseconds(MainHotkeyFirstPressTick, now) : 0
-        if !MainHotkeyFirstPressTick || elapsed <= tolerance {
-            MainHotkeyGestureArmed := false
-            MainHotkeySecondPressPending := true
-            MainHotkeyFirstPressTick := 0
-            MainHotkeyGestureGeneration += 1
-            PanelShowFinishGeneration += 1
-            RequestMainHotkeyAction("Text")
-            return
+    ResetMainHotkeyGesture(1, "registration-begin")
+    try {
+        if ActiveHotkey != ""
+            try Hotkey(MainHotkeyDownName(ActiveHotkey), "Off")
+        if ActiveHotkeyRelease != ""
+            try Hotkey(ActiveHotkeyRelease, "Off")
+        try {
+            ActiveHotkeyRelease := InstallMainHotkeyBindings(newHotkey,
+                MainHotkeyInput, CanMainHotkeyOpenText,
+                QueueMainHotkeyAction)
+        } catch as err {
+            ShowPanelMsgBox("快捷键配置无效：" newHotkey "`n已改用 F2。`n`n" err.Message,
+                "PopDrop", "Icon!")
+            newHotkey := "F2"
+            ConfiguredHotkey := newHotkey
+            AtomicConfigSetValue("General", "Hotkey", newHotkey)
+            ActiveHotkeyRelease := InstallMainHotkeyBindings(newHotkey,
+                MainHotkeyInput, CanMainHotkeyOpenText,
+                QueueMainHotkeyAction)
         }
-        MainHotkeyGestureArmed := false
-        MainHotkeySecondPressPending := false
-        MainHotkeyFirstPressTick := 0
+        ActiveHotkey := newHotkey
+    } finally {
+        ResetMainHotkeyGesture(-1, "registration-end")
     }
-
-    if PanelVisible {
-        ResetMainHotkeyGesture()
-        MainHotkeyClosedTick := now
-        HidePanel()
-        return
-    }
-    if MainHotkeyClosedTick {
-        sinceClose := ElapsedTickMilliseconds(MainHotkeyClosedTick, now)
-        if sinceClose <= 400
-            return
-        MainHotkeyClosedTick := 0
-    }
-    MainHotkeyGestureGeneration += 1
-    MainHotkeyGestureArmed := true
-    MainHotkeySecondPressPending := false
-    MainHotkeyFirstPressTick := 0
-    ; Show the configured single-press workspace immediately. The armed pair state only
-    ; decides whether a second press should redirect to Text; it never delays
-    ; the first visible frame.
-    PresentMainHotkeyWorkspace("Single")
-    ; Start the pair window only after the first action has returned. If a
-    ; cold activation briefly occupied the AHK thread, a physical second press
-    ; queued during that work must still be accepted as the pair's second edge.
-    if MainHotkeySecondPressPending {
-        MainHotkeySecondPressPending := false
-        return
-    }
-    MainHotkeyFirstPressTick := A_TickCount
 }
 
-MainHotkeyDoubleTolerance() {
-    ; Only a deliberate rapid pair is a double shortcut. Once the single
-    ; action is committed and the panel appears, a later F2 starts a fresh
-    ; single gesture instead of toggling back to Text.
-    ; Keyboard pairs need a little more tolerance than mouse double-clicks:
-    ; the first press also activates a top-level window and transfers focus.
-    ; Single-F2 no longer waits for this value, so 400 ms improves reliability
-    ; without making the window appear slower.
-    return 400
+CanMainHotkeyOpenText() {
+    global DoubleHotkeyWorkspaceId, Workspaces
+    return ResolveMainHotkeyTextId(DoubleHotkeyWorkspaceId, Workspaces) != ""
 }
 
-MainHotkeyBaseKey(hotkeyName) {
-    key := RegExReplace(Trim(hotkeyName), "i)\s+Up$")
-    return RegExReplace(key, "^[~*$<>^!+#]+")
+QueueMainHotkeyAction(action) {
+    global PanelShowFinishGeneration
+    ; A newer accepted action supersedes deferred first-show completion.
+    PanelShowFinishGeneration += 1
+    ScheduleMainHotkeyAction()
 }
 
-MainHotkeyReleasePoll() {
-    global MainHotkeyAwaitRelease, MainHotkeyPhysicalKey
-    if MainHotkeyPhysicalKey != ""
-        && GetKeyState(MainHotkeyPhysicalKey, "P")
+ScheduleMainHotkeyAction() {
+    global MainHotkeyInput, MainHotkeyActionRunning, MAIN_HOTKEY_WAKE_MESSAGE
+    if !MainHotkeyInput.Queue.Length || MainHotkeyActionRunning
         return
-    MainHotkeyAwaitRelease := false
-    SetTimer(MainHotkeyReleasePoll, 0)
-}
-
-MainHotkeyCommitSingle(generation) {
-    global MainHotkeyGestureGeneration, MainHotkeyFirstPressTick
-    global PanelVisible, Panel
-    if generation != MainHotkeyGestureGeneration
-        || !MainHotkeyFirstPressTick
-        return
-    ; Commit closes the gesture before any potentially slow UI work begins.
-    ; A press after the window appears can therefore never complete this pair.
-    MainHotkeyFirstPressTick := 0
-    ; The first edge already presented the configured single-press target.
-    ; Avoid a redundant activation that could race with the user's next click.
-    if PanelVisible && WinActive("ahk_id " Panel.Hwnd)
-        return
-    RequestMainHotkeyAction("Single")
-}
-
-CancelUncommittedMainHotkeyGesture() {
-    global MainHotkeyFirstPressTick, MainHotkeyGestureGeneration
-    global MainHotkeyGestureArmed, MainHotkeySecondPressPending
-    if !MainHotkeyGestureArmed && !MainHotkeyFirstPressTick
-        return
-    MainHotkeyGestureArmed := false
-    MainHotkeySecondPressPending := false
-    MainHotkeyFirstPressTick := 0
-    MainHotkeyGestureGeneration += 1
-}
-
-RequestMainHotkeyAction(action) {
-    global MainHotkeyRequestedAction
-    ; Text has priority if the second press arrives while Single is loading.
-    if action = "Text" || MainHotkeyRequestedAction = ""
-        MainHotkeyRequestedAction := action
+    ; A posted private message can wake the action runner without waiting
+    ; for the next AHK timer service opportunity. Keep the original one-shot
+    ; timer as a fallback even when PostMessage succeeds.
+    posted := DllCall("user32\PostMessageW", "ptr", A_ScriptHwnd,
+        "uint", MAIN_HOTKEY_WAKE_MESSAGE, "uptr", 0, "ptr", 0, "int")
     SetTimer(ProcessMainHotkeyAction, -1)
+    MainHotkeyTraceMark("dispatch-request", "posted=" (posted ? 1 : 0))
 }
 
-ProcessMainHotkeyAction() {
-    global MainHotkeyRequestedAction, MainHotkeyActionRunning
-    if MainHotkeyActionRunning
+WakeMainHotkeyAction(wParam, lParam, msg, hwnd) {
+    if hwnd != A_ScriptHwnd
         return
-    MainHotkeyActionRunning := true
+    ProcessMainHotkeyAction("message")
+}
+
+MainHotkeyBackgroundPollDeferred() {
+    global MainHotkeyInput, MainHotkeyActionRunning
+    return MainHotkeyActionRunning
+        || MainHotkeyInput.NeedsForegroundPriority(MainHotkeyClock())
+}
+
+ProcessMainHotkeyAction(wake := "timer") {
+    global MainHotkeyInput, MainHotkeyActionRunning
+    ; This timer's thread ends after draining the actions. Sleep(-1) below
+    ; can still dispatch keyboard messages, but cannot run unrelated timers
+    ; between workspace activation and the first visible frame.
+    Thread("NoTimers", true)
+    previousCritical := A_IsCritical
+    Critical("On")
+    try {
+        if MainHotkeyActionRunning || !MainHotkeyInput.Queue.Length
+            return
+        MainHotkeyActionRunning := true
+        SetTimer(ProcessMainHotkeyAction, 0)
+        MainHotkeyTraceMark("dispatch-wake", "via=" wake)
+    } finally {
+        Critical(previousCritical)
+    }
     try {
         Loop 4 {
-            action := MainHotkeyRequestedAction
-            MainHotkeyRequestedAction := ""
-            if action = ""
+            Critical("On")
+            try action := MainHotkeyInput.Take()
+            finally Critical(previousCritical)
+            if !IsObject(action)
                 break
-            PresentMainHotkeyWorkspace(action)
+            MainHotkeyTraceMark("action-start", "input_tick=" action.Tick
+                . ";kind=" action.Kind ";source=" action.Source
+                . ";generation=" action.Generation)
+            try PresentMainHotkeyWorkspace(action)
+            catch as err {
+                RecordWorkspaceSwitchFailure("main-hotkey", err, false)
+                MainHotkeyTraceMark("action-error", "input_tick=" action.Tick
+                    . ";line=" err.Line)
+                try SetUserStatus("主快捷键操作失败，请重试")
+            } finally MainHotkeyTraceMark("action-end",
+                "input_tick=" action.Tick ";kind=" action.Kind)
         }
     } finally {
-        MainHotkeyActionRunning := false
-        if MainHotkeyRequestedAction != ""
-            SetTimer(ProcessMainHotkeyAction, -1)
+        Critical("On")
+        try {
+            MainHotkeyActionRunning := false
+            ScheduleMainHotkeyAction()
+        } finally {
+            Critical(previousCritical)
+        }
     }
 }
 
 PresentMainHotkeyWorkspace(action) {
-    global PanelVisible, Panel, DoubleHotkeyWorkspaceId
-    if !PanelVisible
-        CaptureTextBlockReturnTarget()
-    if action = "Text" {
-        found := FindWorkspace(DoubleHotkeyWorkspaceId)
-        if IsObject(found)
-            ActivateWorkspace(found.Value.Id)
-        else
-            ActivateConfiguredMainHotkeyWorkspace()
-    } else
-        ActivateConfiguredMainHotkeyWorkspace()
-    if !PanelVisible
-        ShowPanelInstant()
-    else {
-        QueuePanelShowFinish()
-        ActivatePanelWindowSafely(true)
+    global MainHotkeyInput, PanelVisible, ActiveWorkspaceId
+    global LastFileWorkspaceId, MainHotkeyWorkspaceMode
+    global DoubleHotkeyWorkspaceId, Workspaces
+    previousCritical := A_IsCritical
+    ; Workspace activation already has a critical native visual transaction.
+    ; Extend the same protection to planning/capture and to hide, so an
+    ; explicit manual switch cannot be followed by a stale half-action.
+    Critical("On")
+    try {
+        if !MainHotkeyInput.IsCurrent(action)
+            return false
+        plan := ResolveMainHotkeyAction(action.Kind, PanelVisible,
+            ActiveWorkspaceId, LastFileWorkspaceId,
+            MainHotkeyWorkspaceMode, DoubleHotkeyWorkspaceId, Workspaces)
+        MainHotkeyTraceMark("plan", "input_tick=" action.Tick
+            . ";kind=" plan.Kind ";target=" plan.WorkspaceId
+            . ";source=" action.Source ";generation=" action.Generation)
+        if plan.Kind = "Hide" {
+            ; This is part of the current gesture, not an explicit external
+            ; cancellation. A released second press can still open Text.
+            HidePanelCore()
+            return true
+        }
+        if plan.Kind = "Notice" {
+            if PanelVisible
+                SetUserStatus("没有有效的文件工作区，请检查设置")
+            else
+                TrayTip("没有有效的文件工作区，请检查设置。", "PopDrop", 0x2)
+            return false
+        }
+        if plan.Kind != "Show"
+            return false
+        if !PanelVisible
+            CaptureTextBlockReturnTarget()
+        if !ActivateMainHotkeyWorkspaceTarget(plan.WorkspaceId, action)
+            return false
+    } finally {
+        Critical(previousCritical)
+    }
+
+    ; Drain queued input after a slow synchronous activation. The hook
+    ; message timestamps retain the original press interval. Do not show
+    ; or finish an obsolete Single after its Text action has been accepted.
+    drainTrace := MainHotkeyTraceBegin("input-drain")
+    try Sleep(-1)
+    finally MainHotkeyTraceEnd(drainTrace)
+    Critical("On")
+    try {
+        if !MainHotkeyInput.IsCurrent(action) {
+            MainHotkeyTraceMark("superseded", "input_tick=" action.Tick)
+            return false
+        }
+        finishDelay := action.Kind = "Single"
+            ? MainHotkeyDoubleTolerance() + 40 : 1
+        if !PanelVisible {
+            if !ShowPanelInstant(finishDelay)
+                return false
+        } else {
+            QueuePanelShowFinish(finishDelay)
+            ActivatePanelWindowSafely(true)
+        }
+        RememberPresentedFileWorkspace()
+        MainHotkeyTraceMark("action-presented", "input_tick=" action.Tick
+            . ";kind=" action.Kind)
+        return true
+    } finally {
+        Critical(previousCritical)
     }
 }
 
@@ -2172,11 +2197,13 @@ ActivatePanelWindowSafely(restore := false) {
     return true
 }
 
-ShowPanelInstant(*) {
+ShowPanelInstant(finishDelayMs) {
     global Panel, PanelVisible, WindowWidth, WindowHeight
     global WindowMode, WINDOW_MODE_TEMPORARY, AutoHidePauseDepth
     global AutoHidePanelShownTick, AutoHideNativeShownTick
     global PanelShowFinishGeneration
+    traceToken := MainHotkeyTraceBegin("show-instant")
+    try {
     if !IsObject(Panel)
         return false
 
@@ -2196,6 +2223,8 @@ ShowPanelInstant(*) {
     AutoHideNativeShownTick := A_TickCount
     Panel.Show("w" PanelScale(WindowWidth) " h" PanelScale(WindowHeight))
     PanelVisible := true
+    MainHotkeyTraceMark("native-show-return")
+    ResumeVisibleTextBlockSearchIndex()
     ; ResizePanel runs while hidden so the first frame has final geometry.
     ; Force one bounded synchronous paint after Show: Windows can otherwise
     ; preserve a validated-but-empty child slot until hover invalidates it.
@@ -2204,9 +2233,10 @@ ShowPanelInstant(*) {
     AutoHidePanelShownTick := A_TickCount
     if WindowMode = WINDOW_MODE_TEMPORARY
         StartAutoHideWatchdog()
-    QueuePanelShowFinish(MainHotkeyDoubleTolerance() + 40)
+    QueuePanelShowFinish(finishDelayMs)
     ActivatePanelWindowSafely()
     return true
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 QueuePanelShowFinish(delayMs := 1) {
@@ -2217,10 +2247,44 @@ QueuePanelShowFinish(delayMs := 1) {
 }
 
 FinishPanelShow(generation) {
+    global MainHotkeyActionRunning, PanelShowFinishGeneration, PanelVisible
+    previousCritical := A_IsCritical
+    ; A queued input notification has priority over old post-show work.
+    Critical("Off")
+    Sleep(-1)
+    Critical("On")
+    try {
+        if generation != PanelShowFinishGeneration || !PanelVisible
+            return false
+        if MainHotkeyActionRunning {
+            SetTimer(FinishPanelShow.Bind(generation), -10)
+            return false
+        }
+        MainHotkeyActionRunning := true
+    } finally {
+        Critical(previousCritical)
+    }
+    ; The same runner owns both presentation and deferred show completion.
+    ; A newer Text action cannot be overwritten by a resumed old finish.
+    try return FinishPanelShowCore(generation)
+    finally {
+        Critical("On")
+        try {
+            MainHotkeyActionRunning := false
+            ScheduleMainHotkeyAction()
+        } finally {
+            Critical(previousCritical)
+        }
+    }
+}
+
+FinishPanelShowCore(generation) {
     global Panel, PanelVisible, ConfiguredHotkey, ActiveHotkey
     global ScanResultLoaded, StatusKind, CurrentScanComplete
     global WorkerRunning, ShowRecentSidebar
     global StatusText, PanelShowFinishGeneration
+    traceToken := MainHotkeyTraceBegin("show-finish")
+    try {
     if generation != PanelShowFinishGeneration || !PanelVisible
         return false
 
@@ -2229,14 +2293,17 @@ FinishPanelShow(generation) {
     ; Internal writers keep LoadedConfigStamp current, so only a genuine
     ; external/config-file change needs the expensive reload path.
     configChanged := ConfigFileChangedSinceLoad()
+    if generation != PanelShowFinishGeneration || !PanelVisible
+        return false
     if configChanged {
-        LoadSettings()
-        InstallWorkspaceHotkeys()
+        if !LoadSettingsGuarded(generation)
+            return false
         ApplyWindowMode()
         if ConfiguredHotkey != ActiveHotkey {
             InstallHotkey(ConfiguredHotkey)
             BuildTrayMenu()
         }
+        InstallWorkspaceHotkeys()
     }
     ; F2's same-workspace fast path does not call BindRuntimeWorkspace().
     ; Reassert the runtime pin alias before deciding the retained frame is
@@ -2272,18 +2339,25 @@ FinishPanelShow(generation) {
     RestoreTextBlockSearchFocus()
     SetTimer(RequestNativeLayout, -30)
     return true
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
-ResetMainHotkeyGesture(clearRequestedAction := true) {
-    global MainHotkeyFirstPressTick, MainHotkeyGestureGeneration
-    global MainHotkeyGestureArmed, MainHotkeySecondPressPending
-    global MainHotkeyRequestedAction
-    MainHotkeyGestureArmed := false
-    MainHotkeySecondPressPending := false
-    MainHotkeyFirstPressTick := 0
-    MainHotkeyGestureGeneration += 1
-    if clearRequestedAction
-        MainHotkeyRequestedAction := ""
+ResetMainHotkeyGesture(suspendDelta := 0, reason := "external") {
+    global MainHotkeyInput, PanelShowFinishGeneration
+    previousCritical := A_IsCritical
+    Critical("On")
+    try {
+        MainHotkeyInput.SuspendDepth += suspendDelta
+        CancelMainHotkeyHoldTimer(MainHotkeyInput)
+        MainHotkeyInput.Reset(MainHotkeyClock())
+        MainHotkeyTraceMark("gesture-reset", "reason=" reason
+            . ";generation=" MainHotkeyInput.Generation
+            . ";suspended=" MainHotkeyInput.SuspendDepth)
+        PanelShowFinishGeneration += 1
+        SetTimer(ProcessMainHotkeyAction, 0)
+    } finally {
+        Critical(previousCritical)
+    }
 }
 
 RepairActiveWorkspacePinnedRuntimeBinding() {
@@ -2297,6 +2371,10 @@ RepairActiveWorkspacePinnedRuntimeBinding() {
         return false
 
     authoritative := found.Value.PinnedPaths
+    ; The common case is already the authoritative object. In that case
+    ; comparing every path with Windows path normalization is redundant.
+    if IsObject(PinnedPaths) && ObjPtr(PinnedPaths) = ObjPtr(authoritative)
+        return false
     contentChanged := !IsObject(PinnedPaths)
         || !PathArraysEqual(PinnedPaths, authoritative)
 
@@ -2315,27 +2393,24 @@ RepairActiveWorkspacePinnedRuntimeBinding() {
     return contentChanged
 }
 
-ActivateMainFileWorkspace() {
-    global LastFileWorkspaceId, Workspaces, ActiveWorkspaceId
-    targetId := ResolveFileWorkspaceId(
-        LastFileWorkspaceId, Workspaces, ActiveWorkspaceId)
-    return ActivateMainHotkeyWorkspaceTarget(targetId)
+RememberSuccessfulFileWorkspace(workspace, succeeded := true) {
+    global LastFileWorkspaceId
+    if !succeeded || !IsValidHotkeyWorkspace(workspace, "Files")
+        || LastFileWorkspaceId = workspace.Id
+        return false
+    LastFileWorkspaceId := workspace.Id
+    return true
 }
 
-ActivateConfiguredMainHotkeyWorkspace() {
-    global MainHotkeyWorkspaceMode, MAIN_HOTKEY_DEFAULT_WORKSPACE
-    global Workspaces, ActiveWorkspaceId
-    if MainHotkeyWorkspaceMode = MAIN_HOTKEY_DEFAULT_WORKSPACE
-        targetId := ResolveDefaultWorkspaceId(Workspaces)
-    else {
-        found := FindWorkspace(ActiveWorkspaceId, Workspaces)
-        targetId := IsObject(found) ? found.Value.Id
-            : ResolveDefaultWorkspaceId(Workspaces)
-    }
-    return ActivateMainHotkeyWorkspaceTarget(targetId)
+RememberPresentedFileWorkspace() {
+    global ActiveWorkspaceId, LastFileWorkspaceId
+    found := FindWorkspace(ActiveWorkspaceId)
+    if IsObject(found) && RememberSuccessfulFileWorkspace(found.Value)
+        ScheduleActiveWorkspacePersistence(
+            ActiveWorkspaceId, LastFileWorkspaceId)
 }
 
-ActivateMainHotkeyWorkspaceTarget(targetId) {
+ActivateMainHotkeyWorkspaceTarget(targetId, action) {
     global ActiveWorkspaceId, PanelVisible
     if targetId = ""
         return false
@@ -2347,14 +2422,14 @@ ActivateMainHotkeyWorkspaceTarget(targetId) {
         ; If the panel is hidden, correct the retained native frame before it
         ; becomes visible again. This only runs on an actual mismatch.
         if repaired && !PanelVisible
-            try PopulatePanel()
+            PopulatePanel()
         return true
     }
-    return ActivateWorkspace(targetId)
+    return ActivateWorkspace(targetId, action)
 }
 
 InstallWorkspaceHotkeys() {
-    global ActiveWorkspaceHotkeys, Workspaces, ConfiguredHotkey
+    global ActiveWorkspaceHotkeys, Workspaces, ConfiguredHotkey, ActiveHotkey
     global WorkspaceHotkeyPressed
     ; Workspace activation reloads config synchronously. Do not tear down and
     ; recreate the hotkey whose callback is still processing this key press.
@@ -2362,8 +2437,10 @@ InstallWorkspaceHotkeys() {
         SetTimer(InstallWorkspaceHotkeysAfterRelease, -20)
         return
     }
-    for hotkeyName, workspaceId in ActiveWorkspaceHotkeys
-        try Hotkey(hotkeyName, "Off")
+    for hotkeyName, workspaceId in ActiveWorkspaceHotkeys {
+        if StrLower(hotkeyName) != StrLower(ActiveHotkey)
+            try Hotkey(hotkeyName, "Off")
+    }
     ActiveWorkspaceHotkeys := Map()
     for workspace in Workspaces {
         hotkeyName := Trim(workspace.Hotkey)
@@ -2426,7 +2503,7 @@ WorkspaceHotkeyReleasePoll() {
 
 ShowWorkspaceByHotkey(workspaceId, *) {
     global PanelVisible, ActiveWorkspaceId, Panel
-    ResetMainHotkeyGesture()
+    ResetMainHotkeyGesture(0, "workspace-hotkey")
     if !PanelVisible
         CaptureTextBlockReturnTarget()
     if StrLower(workspaceId) != StrLower(ActiveWorkspaceId)
@@ -2467,15 +2544,17 @@ ShowAndRefresh(*) {
     global CurrentScanComplete, WorkerRunning, ShowRecentSidebar
     PreviewBeginPanelSession()
     LoadSettings()
-    InstallWorkspaceHotkeys()
     ApplyWindowMode()
     if ConfiguredHotkey != ActiveHotkey {
         InstallHotkey(ConfiguredHotkey)
         BuildTrayMenu()
     }
+    InstallWorkspaceHotkeys()
     AutoHideNativeShownTick := A_TickCount
     Panel.Show("w" PanelScale(WindowWidth) " h" PanelScale(WindowHeight))
     PanelVisible := true
+    MainHotkeyTraceMark("native-show-return")
+    ResumeVisibleTextBlockSearchIndex()
     ; A hidden panel has no legitimate modal/menu pause owner. Begin every
     ; visible session clean so no previous session can poison later summons.
     AutoHidePauseDepth := 0
@@ -2505,6 +2584,7 @@ ShowAndRefresh(*) {
     if !CurrentScanComplete
         StartBackgroundScan(0, "incomplete-show", ShowRecentSidebar)
     RestoreTextBlockSearchFocus()
+    RememberPresentedFileWorkspace()
     ; First-show stabilization pass: some workspace-dependent controls settle
     ; only after the native window is visible and populated.
     SetTimer(RequestNativeLayout, -30)
@@ -2538,8 +2618,15 @@ RefreshPanel(*) {
 }
 
 HidePanel(*) {
+    ResetMainHotkeyGesture(0, "explicit-hide")
+    return HidePanelCore()
+}
+
+HidePanelCore() {
     global Panel, PanelVisible, SourceRemovalDialog, AutoHidePauseDepth
     global SaveDialogTaskLinksVisible, PanelRenderSignature
+    traceToken := MainHotkeyTraceBegin("hide")
+    try {
     if AutoHideGuiOwnerAlive(SourceRemovalDialog) {
         try WinActivate("ahk_id " SourceRemovalDialog.Hwnd)
         return
@@ -2549,6 +2636,7 @@ HidePanel(*) {
     if IsObject(SourceRemovalDialog)
         SourceRemovalDialog := 0
     CancelFilePointerGesture()
+    SetTimer(BuildNextTextBlockSearchIndex, 0)
     ResetPanelIconHover()
     CloseExternalQuickPreview(true, false)
     PreviewPanelHidden()
@@ -2567,19 +2655,23 @@ HidePanel(*) {
     RepairActiveWorkspacePinnedRuntimeBinding()
     Panel.Hide()
     PanelVisible := false
+    MainHotkeyTraceMark("native-hide-return")
     AutoHidePauseDepth := 0
     ResetTextBlockSearchSession(false)
-    RunPendingConsistencyCheckAfterHide()
-    SetTimer(CancelStaleWorkspaceWorker, -1)
-    SetTimer(StartDeferredVisibleBackgroundScan, -5)
-    SetTimer(FlushPendingScanCacheWrite, -10)
-    SetTimer(FlushDeferredWorkspaceSnapshotWrites, -20)
-    SetTimer(FlushWorkspacePerformanceTrace, -30)
-    SetTimer(ImportNextWarmedThumbnail, -40)
-    SetTimer(EnhanceNextThumbnail, -50)
-    SetTimer(PersistPendingActiveWorkspaceState, -60)
-    SetTimer(StartNextInactiveWorkspaceScan, -80)
-    ScheduleCacheMaintenanceAfterHide()
+    ; Give a rapid reopen/double press first access to the UI thread. This
+    ; grace period delays background work only, never a foreground show.
+    SetTimer(RunPendingConsistencyCheckAfterHide, -750)
+    SetTimer(CancelStaleWorkspaceWorker, -760)
+    SetTimer(StartDeferredVisibleBackgroundScan, -770)
+    SetTimer(FlushPendingScanCacheWrite, -780)
+    SetTimer(FlushDeferredWorkspaceSnapshotWrites, -790)
+    SetTimer(FlushWorkspacePerformanceTrace, -800)
+    SetTimer(ImportNextWarmedThumbnail, -810)
+    SetTimer(EnhanceNextThumbnail, -820)
+    SetTimer(PersistPendingActiveWorkspaceState, -830)
+    SetTimer(StartNextInactiveWorkspaceScan, -840)
+    SetTimer(ScheduleCacheMaintenanceAfterHide, -850)
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 HandlePanelClose(*) {
@@ -2608,6 +2700,8 @@ ResizePanel(guiObj, minMax, width, height) {
     global PANEL_SIDE_TOOLBAR_WIDTH, PANEL_SIDE_TOOLBAR_GAP
     global PANEL_SIDE_TOOLBAR_EDGE_GAP, PANEL_CONTENT_TOP_OFFSET_PX
     global PANEL_RECENT_SIDEBAR_MIN_CONTENT_WIDTH
+    traceToken := MainHotkeyTraceBegin("resize")
+    try {
     if minMax = -1
         return
     PreviewSuppress("resize", true)
@@ -2711,6 +2805,7 @@ ResizePanel(guiObj, minMax, width, height) {
     ; Visible property remains true. Reassert the complete search band only
     ; after every content HWND has reached its final bounds.
     ApplyWorkspaceSearchNativeState(searchVisible, true)
+    } finally MainHotkeyTraceEnd(traceToken)
 }
 
 LayoutTextBlockSearchBand(x, y, width, height) {

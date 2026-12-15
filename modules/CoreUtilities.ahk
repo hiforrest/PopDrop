@@ -149,41 +149,55 @@ AtomicConfigEdit(editor) {
         . "-" A_TickCount "-" ConfigEditSerial
     try FileDelete(tempPath)
     try {
-        configExisted := FileExist(ConfigPath) != ""
-        baseline := configExisted ? FileRead(ConfigPath, "RAW") : 0
-        if configExisted
-            FileCopy(ConfigPath, tempPath, 1)
-        else
-            FileAppend("", tempPath, "UTF-16")
-        editor.Call(tempPath)
+        phase := MainHotkeyTraceBegin("config-copy")
+        try {
+            configExisted := FileExist(ConfigPath) != ""
+            baseline := configExisted ? FileRead(ConfigPath, "RAW") : 0
+            if configExisted
+                FileCopy(ConfigPath, tempPath, 1)
+            else
+                FileAppend("", tempPath, "UTF-16")
+        } finally MainHotkeyTraceEnd(phase)
+        phase := MainHotkeyTraceBegin("config-edit")
+        try editor.Call(tempPath)
+        finally MainHotkeyTraceEnd(phase)
         ; The callback edits only the private temporary copy. Re-open it before
         ; replacement so malformed/duplicate sections, wrong layout or BOM
         ; corruption can never reach the live config.
-        verified := OpenPopDropConfig(tempPath)
-        verified.Save()
+        phase := MainHotkeyTraceBegin("config-verify")
+        try {
+            verified := OpenPopDropConfig(tempPath)
+            verified.Save()
+        } finally MainHotkeyTraceEnd(phase)
         ; Do not silently overwrite a manual edit or another writer that
         ; completed after this transaction copied its baseline.
-        if configExisted {
-            if !FileExist(ConfigPath)
-                throw Error("配置文件在保存期间被删除；已取消本次写入。")
-            current := FileRead(ConfigPath, "RAW")
-            if !BuffersEqual(baseline, current)
-                throw Error("配置文件在保存期间被其他程序修改；"
-                    "已保留外部修改并取消本次写入，请刷新后重试。")
-        } else if FileExist(ConfigPath) {
-            throw Error("配置文件在保存期间由其他程序创建；已取消本次写入。")
-        }
+        phase := MainHotkeyTraceBegin("config-conflict-check")
+        try {
+            if configExisted {
+                if !FileExist(ConfigPath)
+                    throw Error("配置文件在保存期间被删除；已取消本次写入。")
+                current := FileRead(ConfigPath, "RAW")
+                if !BuffersEqual(baseline, current)
+                    throw Error("配置文件在保存期间被其他程序修改；"
+                        "已保留外部修改并取消本次写入，请刷新后重试。")
+            } else if FileExist(ConfigPath) {
+                throw Error("配置文件在保存期间由其他程序创建；已取消本次写入。")
+            }
+        } finally MainHotkeyTraceEnd(phase)
         ; ReplaceFileW is atomic on the same volume and preserves metadata.
-        replaced := DllCall("kernel32\ReplaceFileW", "wstr", ConfigPath,
-            "wstr", tempPath, "ptr", 0, "uint", 0x2,
-            "ptr", 0, "ptr", 0, "int")
-        if !replaced {
-            ; New configurations may not have a destination yet. MoveFileExW
-            ; remains a same-volume replace and requests write-through.
-            if !DllCall("kernel32\MoveFileExW", "wstr", tempPath,
-                "wstr", ConfigPath, "uint", 0x9, "int")
-                throw OSError(A_LastError, "无法原子替换配置文件")
-        }
+        phase := MainHotkeyTraceBegin("config-replace")
+        try {
+            replaced := DllCall("kernel32\ReplaceFileW", "wstr", ConfigPath,
+                "wstr", tempPath, "ptr", 0, "uint", 0x2,
+                "ptr", 0, "ptr", 0, "int")
+            if !replaced {
+                ; New configurations may not have a destination yet. MoveFileExW
+                ; remains a same-volume replace and requests write-through.
+                if !DllCall("kernel32\MoveFileExW", "wstr", tempPath,
+                    "wstr", ConfigPath, "uint", 0x9, "int")
+                    throw OSError(A_LastError, "无法原子替换配置文件")
+            }
+        } finally MainHotkeyTraceEnd(phase)
         ; Runtime writers already applied the same change to memory. Record
         ; the new disk identity so the next F2 show does not reload and repaint
         ; an unchanged configuration.
@@ -215,12 +229,12 @@ ConfigFileChangedSinceLoad() {
 BuffersEqual(left, right) {
     if left.Size != right.Size
         return false
-    Loop left.Size {
-        offset := A_Index - 1
-        if NumGet(left, offset, "UChar") != NumGet(right, offset, "UChar")
-            return false
-    }
-    return true
+    if !left.Size
+        return true
+    ; memcmp compares raw bytes, including NULs; it is not a string compare.
+    ; Windows 10's system CRT exports this routine on x86 and x64.
+    return DllCall("msvcrt\memcmp", "ptr", left.Ptr, "ptr", right.Ptr,
+        "uptr", left.Size, "CDecl Int") = 0
 }
 
 AtomicConfigSetValue(section, key, value, area := 1) {
