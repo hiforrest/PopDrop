@@ -104,8 +104,8 @@ Write-OK "#Requires check passed: $firstLine"
 # 4. Check Ahk2Exe directives
 Write-Step "Checking Ahk2Exe directives"
 $ahkContent = Get-Content -LiteralPath $AhkScriptPath -Raw
-if ($ahkContent -notmatch ';@Ahk2Exe-SetVersion\s+2\.2\.0\.0'
-    -or $ahkContent -notmatch 'APP_VERSION\s*:=\s*"2\.2\.0"') {
+if ($ahkContent -notmatch ';@Ahk2Exe-SetVersion\s+2\.2\.0\.0' -or
+    $ahkContent -notmatch 'APP_VERSION\s*:=\s*"2\.2\.0"') {
     Write-Err "Source version is not PopDrop v2.2.0"
     exit 15
 }
