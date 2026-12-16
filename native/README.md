@@ -47,6 +47,7 @@ DOCX 在 Helper 内调用 Windows IFilter 提取开头语义文本，
 82 的 JPEG；有 Alpha 使用真彩压缩 PNG。本版本没有引入调色板量化依赖：
 编码超过 2 MiB 时按 1024、768、512 逐级缩小，仍超限便不落盘。缓存文件使用
 SHA-256 名称，清理只接受 `preview-cache-v1` 下符合格式且非重解析点的普通文件。
+Ticket 08 起预览协议为 6，悬浮与缩略图 Helper 使用同一 `Local\PopDrop.PreviewCache.v1` 互斥对象协调自有缓存访问，主程序负责独立分批清理。Helper 不再在生成请求中全量遍历缓存；命中时显式更新访问及写入时间，失败时回退即时渲染。关闭自有缓存时生成请求可直接返回像素，不写入磁盘缓存。主程序和两个架构的 Preview Helper 必须同步更新，不能混用协议 5 的旧二进制。
 WIC 无法解码的格式会在这一后台阶段调用 Windows Shell 缩略图处理器生成真实
 缩略图；`THUMBNAILONLY` 仍禁止图标回退。即时悬浮阶段继续使用 `INCACHEONLY`。
 
@@ -82,8 +83,8 @@ powershell -ExecutionPolicy Bypass -File .\native\install-pdfium.ps1
 - `native\bin\x86\PopDropPreview.exe`
 
 源码包中的 Helper 二进制仅作为历史构建产物；当前随包的 x86/x64 Transfer 二进制嵌入版本为
-0.9.0，不能作为 v2.1.9 正式 Helper。发布 v2.1.9 前必须在 Windows SDK / MSVC 环境运行本目录的
-`build.ps1`，确保 Transfer `HelperVersion=2.1.9`；PDFium 安装可在构建前后进行。v2.1.9 未改变传输协议，主程序额外接受经确认协议未变化的 2.1.8、2.1.7、2.1.6、2.1.5、2.1.4、2.1.3、2.1.1、2.0 与 1.1.2 Transfer Helper，不会把 0.9.0 或其他未知版本当作兼容版本。
+0.9.0，不能作为 v2.2.0 正式 Helper。发布 v2.2.0 前必须在 Windows SDK / MSVC 环境运行本目录的
+`build.ps1`，确保 Transfer `HelperVersion=2.2.0`；PDFium 安装可在构建前后进行。v2.2.0 未改变传输协议，主程序额外接受经确认协议未变化的 2.1.9、2.1.8、2.1.7、2.1.6、2.1.5、2.1.4、2.1.3、2.1.1、2.0 与 1.1.2 Transfer Helper，不会把 0.9.0 或其他未知版本当作兼容版本。
 
 AHK 源码按自身位数选择 `native\bin\<架构>` 中对应文件；正式编译包优先从
 `PopDrop.exe` 同目录加载两个 Helper，并保留源码目录兼容回退。若启用 PDFium，`pdfium.dll`

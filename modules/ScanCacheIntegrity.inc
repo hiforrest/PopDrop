@@ -709,7 +709,7 @@ BeginNativeThumbnailPreview(task, command := 1) {
     global ThumbnailNativePreviewRequestSerial
     global ThumbnailNativePreviewMapView, ThumbnailNativePreviewRequestEvent
     global ThumbnailNativePreviewResponseEvent
-    global CacheDir, CacheWritable
+    global CacheDir, CacheWritable, PreviewCacheEnabled
     global PreviewCacheMaxMB, PreviewCacheMaxItems, PreviewCacheItemMaxKB
     global PreviewCacheUnreferencedDays
     global PreviewDirectImageMaxFileMB, PreviewDirectImageMaxEdge
@@ -726,7 +726,9 @@ BeginNativeThumbnailPreview(task, command := 1) {
     generation := ++ThumbnailNativePreviewGeneration
     requestId := ++ThumbnailNativePreviewRequestSerial
     cacheRoot := CacheDir "\preview-cache-v1"
-    cacheEnabled := !!CacheWritable
+    cacheEnabled := CacheWritable && PreviewCacheEnabled
+    if cacheEnabled
+        CacheMaintenancePreviewChanged()
     dpi := DllCall("user32\GetDpiForWindow", "ptr", task.ViewHwnd, "uint")
     if !dpi
         dpi := 96
@@ -775,6 +777,7 @@ EnsureNativeThumbnailPreviewHelper() {
     global ThumbnailNativePreviewResponseEvent
     global ThumbnailNativePreviewShutdownEvent
     global ThumbnailNativePreviewHelperPid, ThumbnailNativePreviewObjectBase
+    global PREVIEW_PROTOCOL_VERSION
     if ThumbnailNativePreviewHelperPid
         && ProcessExist(ThumbnailNativePreviewHelperPid)
         return true
@@ -808,7 +811,7 @@ EnsureNativeThumbnailPreviewHelper() {
         return false
     }
     NumPut("uint", 0x56504450, ThumbnailNativePreviewMapView, 0)
-    NumPut("uint", 5, ThumbnailNativePreviewMapView, 4)
+    NumPut("uint", PREVIEW_PROTOCOL_VERSION, ThumbnailNativePreviewMapView, 4)
     helperPath := ResolvePreviewHelper()
     if helperPath = "" {
         CleanupNativeThumbnailPreviewHelper(false)
@@ -888,8 +891,7 @@ PollNativeThumbnailPreview() {
         FinishNativeThumbnailPreview()
         return
     }
-    if job.Command = 1 && response.Status = 2
-        && IsObject(response.Pixels) {
+    if response.Status = 2 && IsObject(response.Pixels) {
         applied := false
         try applied := ApplyNativeThumbnailResponse(job.Task, response)
         catch as err {
@@ -929,8 +931,7 @@ PollNativeThumbnailPreview() {
 }
 
 NativeThumbnailMayGenerate(status) {
-    global CacheWritable
-    return CacheWritable && (status = 3 || status = 4 || status = 8)
+    return status = 3 || status = 4 || status = 8
 }
 
 TakeNativeThumbnailResponse(job) {
@@ -1156,6 +1157,19 @@ RetryNativeThumbnailTransport(task) {
     ThumbnailEnhanceQueue.InsertAt(1, task)
     SetTimer(EnhanceNextThumbnail, -250)
     return true
+}
+
+CancelNativeThumbnailCacheForSettings() {
+    global ThumbnailNativePreviewJob, ThumbnailNativePreviewHelperPid, ThumbnailEnhanceQueue
+    job := ThumbnailNativePreviewJob
+    if ThumbnailNativePreviewHelperPid && ProcessExist(ThumbnailNativePreviewHelperPid)
+        try ProcessClose(ThumbnailNativePreviewHelperPid)
+    CleanupNativeThumbnailPreviewHelper()
+    if IsObject(job) {
+        job.Task.NativeStage := "Probe"
+        ThumbnailEnhanceQueue.InsertAt(1, job.Task)
+    }
+    FinishNativeThumbnailPreview()
 }
 
 CleanupNativeThumbnailPreviewHelper(signalShutdown := true) {

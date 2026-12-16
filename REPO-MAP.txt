@@ -7,6 +7,7 @@
 .scratch\popdrop-i1\issues\05-reliable-file-double-click.md
 .scratch\popdrop-i1\issues\06-pinned-items-manual-line-breaks.md
 .scratch\popdrop-i1\issues\07-suppress-panel-in-fullscreen.md
+.scratch\popdrop-i1\issues\08-cache-lifecycle-management.md
 .scratch\popdrop-i1\README.md
 .workbuddy-ai\memory\2026-12-15.md
 .workbuddy-ai\memory\2026-12-16.md
