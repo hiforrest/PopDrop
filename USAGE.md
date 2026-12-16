@@ -198,6 +198,7 @@ ConfigVersion=31
 Hotkey=F2
 DoubleHotkeyWorkspaceId=workspace-text-default
 MainHotkeyWorkspaceMode=LastWorkspace
+SuppressPanelInFullscreen=0
 LastFileWorkspaceId=workspace-default
 OpenFileMode=DoubleClick
 DefaultContextMenu=PopDrop
@@ -292,6 +293,7 @@ Path=%USERPROFILE%\Downloads
 | 工作区 `Hotkey` | 可选的独立呼出快捷键；不得与主快捷键或其他工作区重复。 |
 | `DoubleHotkeyWorkspaceId` | 可选的默认文本区 ID，只能选择文本块工作区。两次主快捷键须在 400 ms 内完成；单击动作提交后手势立即结束，窗口出现后的下一次按键不会继续上一组双击。 |
 | `MainHotkeyWorkspaceMode` | 主快捷键单击唤出目标：`LastWorkspace`（默认）打开上次关闭时工作区；`DefaultWorkspace` 总是打开 `[Workspaces] Order` 的第一项。 |
+| `SuppressPanelInFullscreen` | `0`（默认）保持原行为；`1` 时，前台应用全屏则屏蔽主快捷键（含双按、长按）及工作区快捷键。设置页「共享设置 · 通用」的窗口选项保存后立即生效；托盘显示/隐藏命令不受限制。退出全屏或切换至非全屏应用后，下一次按键恢复正常。 |
 | `LastFileWorkspaceId` | 最近使用的文件工作区，保留用于兼容回退与文本块返回；目标失效时回退到首个文件工作区。 |
 | `DisplayScope` | `FilesOnly`=仅当前目录文件；`FilesAndFolders`=当前目录文件和直接子文件夹；`RecursiveFiles`=递归文件平铺。 |
 | `FolderTimeMode` | `DirectoryModified`=文件夹自身时间；`LatestContent`=允许扫描的后代文件最新时间。 |
@@ -826,6 +828,20 @@ WindowMode=temporary
 - 线框图钉对应 `temporary`，失去焦点后自动隐藏。
 
 也可以直接编辑 `config.ini` 中的 `WindowMode`。`normal` 模式仍可通过配置启用；在 `normal` 模式下点击置顶按钮，会切换到 `always_on_top`。
+
+### 全屏应用时禁止自动唤出面板
+
+玩全屏游戏或观看全屏视频时，如果容易误触 PopDrop 快捷键，可在「设置 → 共享设置 → 通用」
+的窗口区域勾选「全屏应用时禁止自动唤出面板」并保存。该选项默认关闭，保存后立即生效，
+重启后仍保留。
+
+- 启用后，当前前台应用全屏时，主快捷键（单按、双按、长按）和工作区独立快捷键不再唤出面板。
+- 普通最大化窗口不受限制；多显示器环境只判断当前前台应用所在显示器，后台全屏应用不会阻止正常唤出。
+- 退出全屏或切换至非全屏前台应用后，下一次快捷键恢复正常，不补发先前被屏蔽的手势。
+- 如需主动显示面板，仍可使用托盘显示/隐藏命令；面板内操作和正常拖放恢复保持原有行为。
+- 全屏识别依赖 Windows 窗口信息，特殊应用可能无法识别；检测失败时保留原快捷键行为。
+
+对应配置项为 `[General] SuppressPanelInFullscreen`，`0` 为关闭，`1` 为开启。
 
 ### 为什么要用 temporary 模式？
 

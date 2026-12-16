@@ -2036,6 +2036,87 @@ RequestExitPopDrop(*) {
         ExitApp()
 }
 
+; Only the current foreground application is relevant. Do not enumerate
+; background windows or poll for fullscreen state. Disabled is a fast path.
+ShouldSuppressFullscreenHotkey() {
+    global SuppressPanelInFullscreen
+    return SuppressPanelInFullscreen && IsForegroundApplicationFullscreen()
+}
+
+IsForegroundApplicationFullscreen() {
+    previousCritical := A_IsCritical
+    Critical("On")
+    previousDpi := 0
+    try {
+        hwnd := DllCall("user32\GetForegroundWindow", "ptr")
+        if !hwnd || !DllCall("user32\IsWindowVisible", "ptr", hwnd, "int")
+            || DllCall("user32\IsIconic", "ptr", hwnd, "int")
+            return false
+        pid := 0
+        if !DllCall("user32\GetWindowThreadProcessId", "ptr", hwnd,
+            "uint*", &pid, "uint") || !pid
+            || pid = DllCall("kernel32\GetCurrentProcessId", "uint")
+            return false ; PopDrop's own panel and dialogs remain operable.
+        windowClass := WindowClassByHwnd(hwnd)
+        if windowClass = "" || windowClass = "Progman" || windowClass = "WorkerW"
+            || windowClass = "Shell_TrayWnd" || windowClass = "Shell_SecondaryTrayWnd"
+            return false
+        style := DllCall("user32\GetWindowLongW", "ptr", hwnd, "int", -16, "uint")
+        ; With an auto-hidden taskbar, a normal maximized window may cover
+        ; the whole monitor. A maximized captioned window is not fullscreen.
+        if (style & 0x00C00000) = 0x00C00000
+            && DllCall("user32\IsZoomed", "ptr", hwnd, "int")
+            return false
+        cloaked := Buffer(4, 0)
+        if DllCall("dwmapi\DwmGetWindowAttribute", "ptr", hwnd,
+            "uint", 14, "ptr", cloaked.Ptr, "uint", 4, "int") = 0
+            && NumGet(cloaked, 0, "uint")
+            return false
+
+        ; Per-monitor aware coordinates, including negative secondary-screen
+        ; origins. Restore the original thread context before any GUI work.
+        previousDpi := DllCall("user32\SetThreadDpiAwarenessContext", "ptr", -3, "ptr")
+        if !previousDpi
+            return false
+        monitor := DllCall("user32\MonitorFromWindow", "ptr", hwnd, "uint", 0, "ptr")
+        if !monitor
+            return false
+        info := Buffer(40, 0)
+        NumPut("uint", info.Size, info)
+        if !DllCall("user32\GetMonitorInfoW", "ptr", monitor, "ptr", info.Ptr, "int")
+            return false
+        frame := Buffer(16, 0)
+        ; DWMWA_EXTENDED_FRAME_BOUNDS excludes invisible resize borders.
+        if DllCall("dwmapi\DwmGetWindowAttribute", "ptr", hwnd,
+            "uint", 9, "ptr", frame.Ptr, "uint", frame.Size, "int") != 0 {
+            if !DllCall("user32\GetWindowRect", "ptr", hwnd, "ptr", frame.Ptr, "int")
+                return false
+        }
+        return FullscreenBoundsCoverMonitor(frame, info)
+            && DllCall("user32\GetForegroundWindow", "ptr") = hwnd
+    } catch {
+        ; Unavailable geometry/API or a disappearing window must not lock
+        ; the user out of shortcuts.
+        return false
+    } finally {
+        if previousDpi
+            DllCall("user32\SetThreadDpiAwarenessContext", "ptr", previousDpi, "ptr")
+        Critical(previousCritical)
+    }
+}
+
+FullscreenBoundsCoverMonitor(frame, monitorInfo) {
+    ; MONITORINFO.rcMonitor, not rcWork: a normal maximized window normally
+    ; leaves the taskbar outside its visible frame.
+    left := NumGet(monitorInfo, 4, "int")
+    top := NumGet(monitorInfo, 8, "int")
+    right := NumGet(monitorInfo, 12, "int")
+    bottom := NumGet(monitorInfo, 16, "int")
+    return right > left && bottom > top
+        && NumGet(frame, 0, "int") <= left && NumGet(frame, 4, "int") <= top
+        && NumGet(frame, 8, "int") >= right && NumGet(frame, 12, "int") >= bottom
+}
+
 InstallHotkey(newHotkey, strict := false) {
     global ActiveHotkey, ActiveHotkeyRelease, ConfiguredHotkey
     global MainHotkeyInput
@@ -2055,7 +2136,7 @@ InstallHotkey(newHotkey, strict := false) {
         try {
             ActiveHotkeyRelease := InstallMainHotkeyBindings(newHotkey,
                 MainHotkeyInput, CanMainHotkeyOpenText,
-                QueueMainHotkeyAction)
+                QueueMainHotkeyAction, ShouldSuppressFullscreenHotkey)
         } catch as err {
             if strict
                 throw err
@@ -2066,7 +2147,7 @@ InstallHotkey(newHotkey, strict := false) {
             AtomicConfigSetValue("General", "Hotkey", newHotkey)
             ActiveHotkeyRelease := InstallMainHotkeyBindings(newHotkey,
                 MainHotkeyInput, CanMainHotkeyOpenText,
-                QueueMainHotkeyAction)
+                QueueMainHotkeyAction, ShouldSuppressFullscreenHotkey)
         }
         ActiveHotkey := newHotkey
     } finally {
@@ -2080,7 +2161,14 @@ CanMainHotkeyOpenText() {
 }
 
 QueueMainHotkeyAction(action) {
-    global PanelShowFinishGeneration
+    global PanelShowFinishGeneration, MainHotkeyInput
+    ; A hold may mature after the foreground changed. Discard the entire
+    ; gesture before it can invalidate a pending panel-show completion.
+    if action.Source != "Single" && ShouldSuppressFullscreenHotkey() {
+        CancelMainHotkeyHoldTimer(MainHotkeyInput)
+        MainHotkeyInput.Reset(MainHotkeyClock())
+        return
+    }
     ; A newer accepted action supersedes deferred first-show completion.
     PanelShowFinishGeneration += 1
     ScheduleMainHotkeyAction()
@@ -2170,6 +2258,11 @@ PresentMainHotkeyWorkspace(action) {
     try {
         if !MainHotkeyInput.IsCurrent(action)
             return false
+        if ShouldSuppressFullscreenHotkey() {
+            CancelMainHotkeyHoldTimer(MainHotkeyInput)
+            MainHotkeyInput.Reset(MainHotkeyClock())
+            return false
+        }
         plan := ResolveMainHotkeyAction(action.Kind, PanelVisible,
             ActiveWorkspaceId, LastFileWorkspaceId,
             MainHotkeyWorkspaceMode, DoubleHotkeyWorkspaceId, Workspaces)
@@ -2209,6 +2302,11 @@ PresentMainHotkeyWorkspace(action) {
     try {
         if !MainHotkeyInput.IsCurrent(action) {
             MainHotkeyTraceMark("superseded", "input_tick=" action.Tick)
+            return false
+        }
+        if ShouldSuppressFullscreenHotkey() {
+            CancelMainHotkeyHoldTimer(MainHotkeyInput)
+            MainHotkeyInput.Reset(MainHotkeyClock())
             return false
         }
         finishDelay := action.Kind = "Single"
@@ -2566,11 +2664,15 @@ WorkspaceHotkeyReleasePoll() {
 
 ShowWorkspaceByHotkey(workspaceId, *) {
     global PanelVisible, ActiveWorkspaceId, Panel
+    if ShouldSuppressFullscreenHotkey()
+        return false
     ResetMainHotkeyGesture(0, "workspace-hotkey")
     if !PanelVisible
         CaptureTextBlockReturnTarget()
     if StrLower(workspaceId) != StrLower(ActiveWorkspaceId)
         ActivateWorkspace(workspaceId)
+    if ShouldSuppressFullscreenHotkey()
+        return false
     if !PanelVisible
         ShowAndRefresh()
     else {

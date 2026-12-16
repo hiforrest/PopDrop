@@ -586,6 +586,7 @@ global SourceMenuDispatchActive := false
 global SourceRemovalDialog := 0
 global SettingsDialog := 0
 global EscapeHidesPanel := true
+global SuppressPanelInFullscreen := false
 global TextBlockSearchFrame := 0
 global TextBlockSearchEdit := 0
 global TextBlockSearchTitleOnlyCheck := 0

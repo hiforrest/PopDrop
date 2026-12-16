@@ -1,4 +1,4 @@
-﻿.claude\鎵撳寘璇存槑.md
+﻿.claude\打包说明.md
 .gitignore
 .scratch\popdrop-i1\issues\01-main-hotkey-workspace.md
 .scratch\popdrop-i1\issues\02-internal-reorder-feedback-and-speed.md
@@ -6,8 +6,10 @@
 .scratch\popdrop-i1\issues\04-settings-responsive-save.md
 .scratch\popdrop-i1\issues\05-reliable-file-double-click.md
 .scratch\popdrop-i1\issues\06-pinned-items-manual-line-breaks.md
+.scratch\popdrop-i1\issues\07-suppress-panel-in-fullscreen.md
 .scratch\popdrop-i1\README.md
 .workbuddy-ai\memory\2026-12-15.md
+.workbuddy-ai\memory\2026-12-16.md
 assets\app.ico
 assets\empty-folder.ico
 assets\icon-lnk.ico
