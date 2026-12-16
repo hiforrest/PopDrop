@@ -300,34 +300,45 @@ RuntimeIndexLoadSnapshot(workspaceId, fingerprint) {
     }
 }
 
-RuntimeIndexPruneWorkspaceSnapshots(workspaces, maxWork := 16) {
+RuntimeIndexPruneWorkspaceSnapshots(workspaces, cursor := "") {
     global RuntimeIndexAvailable
+    result := {Ok: false, Removed: 0, More: false, Cursor: cursor, Checked: 0}
     if !RuntimeIndexAvailable
-        return false
-    valid := Map()
-    for workspace in workspaces
-        valid[StrLower(workspace.Id)] := true
+        return result
     statement := 0
     stale := []
     try {
+        ; The primary-key cursor makes even a large set of live snapshots
+        ; bounded and restartable. Recheck age and workspace membership.
         statement := RuntimeIndexPrepare(
-            "SELECT workspace_id FROM workspace_snapshot;")
-        while DllCall("winsqlite3\sqlite3_step", "ptr", statement,
-            "cdecl int") = 100 {
+            "SELECT workspace_id,updated_at FROM workspace_snapshot "
+            . "WHERE workspace_id>? ORDER BY workspace_id LIMIT 1;")
+        RuntimeIndexBindText(statement, 1, cursor)
+        rc := DllCall("winsqlite3\sqlite3_step", "ptr", statement, "cdecl int")
+        if rc = 100 {
             workspaceId := RuntimeIndexColumnText(statement, 0)
-            if !valid.Has(StrLower(workspaceId))
-                && stale.Length < maxWork
+            updatedAt := RuntimeIndexColumnText(statement, 1)
+            result.Cursor := workspaceId, result.More := true, result.Checked := 1
+            valid := false
+            for workspace in workspaces
+                if StrLower(workspace.Id) = StrLower(workspaceId) {
+                    valid := true
+                    break
+                }
+            if !valid && CacheMaintenanceAge(updatedAt) >= 7 * 86400
                 stale.Push(workspaceId)
-        }
+        } else if rc != 101
+            throw Error("SQLite prune read failed: " rc)
     } catch {
-        return false
+        return result
     } finally {
         if statement
-            DllCall("winsqlite3\sqlite3_finalize", "ptr", statement,
-                "cdecl int")
+            DllCall("winsqlite3\sqlite3_finalize", "ptr", statement, "cdecl int")
     }
-    if !stale.Length
-        return true
+    if !stale.Length {
+        result.Ok := true
+        return result
+    }
     statements := []
     try {
         RuntimeIndexExec("BEGIN IMMEDIATE;")
@@ -339,21 +350,20 @@ RuntimeIndexPruneWorkspaceSnapshots(workspaces, maxWork := 16) {
                 statements.Push(deletion)
                 RuntimeIndexBindText(deletion, 1, workspaceId)
                 RuntimeIndexStepDone(deletion)
-                DllCall("winsqlite3\sqlite3_finalize", "ptr", deletion,
-                    "cdecl int")
+                DllCall("winsqlite3\sqlite3_finalize", "ptr", deletion, "cdecl int")
                 statements.Pop()
             }
         }
         RuntimeIndexExec("COMMIT;")
-        return true
+        result.Ok := true, result.Removed := stale.Length
+        return result
     } catch {
         try RuntimeIndexExec("ROLLBACK;")
-        return false
+        return result
     } finally {
         for pending in statements
             if pending
-                DllCall("winsqlite3\sqlite3_finalize", "ptr", pending,
-                    "cdecl int")
+                DllCall("winsqlite3\sqlite3_finalize", "ptr", pending, "cdecl int")
     }
 }
 

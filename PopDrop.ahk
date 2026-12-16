@@ -1,4 +1,4 @@
-#Requires AutoHotkey v2.0
+﻿#Requires AutoHotkey v2.0
 #NoTrayIcon
 #SingleInstance Off
 
@@ -8,7 +8,7 @@
 ;@Ahk2Exe-AddResource assets\pin.ico, 557
 ;@Ahk2Exe-AddResource assets\empty-folder.ico, 558
 ;@Ahk2Exe-AddResource assets\unknown-file.ico, 559
-;@Ahk2Exe-SetVersion 2.1.9.0
+;@Ahk2Exe-SetVersion 2.2.0.0
 ;@Ahk2Exe-SetName PopDrop
 
 ; Worker processes must be routed before any GUI, hotkey, tray or COM setup.
@@ -21,7 +21,7 @@ global SORT_MODIFIED_DESC := "ModifiedDesc"
 global SORT_NAME_ASC := "NameAsc"
 global SORT_SMART := "Smart"
 global SORT_MANUAL := "Manual"
-global APP_VERSION := "2.1.9"
+global APP_VERSION := "2.2.0"
 global CONFIG_VERSION := "31"
 global CONTENT_UPDATE_FAST := "Fast"
 global CONTENT_UPDATE_ACCURACY := "Accuracy"
@@ -107,13 +107,18 @@ isInternalReorderSelfTest := A_Args.Length
     && A_Args[1] = "--self-test-internal-reorder"
 isFileOpenSelfTest := A_Args.Length && A_Args[1] = "--self-test-file-open"
 isPinnedLayoutSelfTest := A_Args.Length && A_Args[1] = "--self-test-pinned-layout"
-isSelfTest := isMainHotkeySelfTest || isInternalReorderSelfTest || isFileOpenSelfTest
+isCacheMaintenanceSelfTest := A_Args.Length && A_Args[1] = "--self-test-cache-maintenance"
+isSelfTest := isCacheMaintenanceSelfTest || isMainHotkeySelfTest || isInternalReorderSelfTest || isFileOpenSelfTest
     || isPinnedLayoutSelfTest
     || (A_Args.Length && A_Args[1] = "--self-test")
 
 if A_Args.Length >= 3 && A_Args[1] = "--thumbnail-cache-worker" {
     try WinHide("ahk_id " A_ScriptHwnd)
-    RunThumbnailCacheWorkerMode(A_Args[2], A_Args[3])
+    guard := CacheMaintenanceWorkerGuard(A_Args[2])
+    if !guard
+        ExitApp(1)
+    try RunThumbnailCacheWorkerMode(A_Args[2], A_Args[3])
+    finally DllCall("kernel32\CloseHandle", "ptr", guard)
     ExitApp
 }
 
@@ -131,7 +136,13 @@ if A_Args.Length && A_Args[1] = "--scan-worker" {
     ; #NoTrayIcon 在脚本执行前生效，worker 从一开始就不会创建托盘图标。
     ; WinHide 作为解释器隐藏主窗口的第二层防护保留。
     try WinHide("ahk_id " A_ScriptHwnd)
-    RunScanWorkerMode()
+    if A_Args.Length < 3
+        ExitApp(1)
+    guard := CacheMaintenanceWorkerGuard(A_Args[2])
+    if !guard
+        ExitApp(1)
+    try RunScanWorkerMode()
+    finally DllCall("kernel32\CloseHandle", "ptr", guard)
     ExitApp
 }
 
@@ -139,7 +150,11 @@ if A_Args.Length >= 3 && A_Args[1] = "--foreground-file-worker" {
     ; 固定前台文件：在独立进程中识别前台程序正在编辑的文档，COM/UIA 调用
     ; 卡住也不会冻结主界面。worker 写出结果文件后退出。
     try WinHide("ahk_id " A_ScriptHwnd)
-    RunForegroundFileWorkerMode(A_Args[2], A_Args[3])
+    guard := CacheMaintenanceWorkerGuard(A_Args[3])
+    if !guard
+        ExitApp(1)
+    try RunForegroundFileWorkerMode(A_Args[2], A_Args[3])
+    finally DllCall("kernel32\CloseHandle", "ptr", guard)
     ExitApp
 }
 
@@ -439,9 +454,8 @@ global CacheWriteWarningShown := false
 global ScanCacheWritePending := false
 global DeferredWorkspaceSnapshotWrites := Map()
 global CacheMaintenanceDirectory := ""
-global CacheMaintenanceStateLoaded := false
-global CacheMaintenanceCompletedDate := ""
-global CacheMaintenanceOpportunityDate := ""
+global CacheMaintenanceRound := 0
+global CacheMaintenancePreviewDirty := false
 global CacheMaintenanceTimer := 0
 global CacheMaintenanceGeneration := 0
 global CacheMaintenanceRunning := false
@@ -667,7 +681,13 @@ global MAIN_HOTKEY_WAKE_MESSAGE := 0x8033
 ; Includes above also initialize the preview and other in-memory state
 ; required by the existing self-tests. Exit before config or GUI startup.
 if isSelfTest {
-    if isInternalReorderSelfTest
+    if isCacheMaintenanceSelfTest {
+        try RunCacheMaintenanceSelfTests()
+        catch as err {
+            FileAppend("Ticket 08：FAIL（不通过）：" err.Message "`n", "*", "UTF-8")
+            ExitApp(1)
+        }
+    } else if isInternalReorderSelfTest
         RunInternalReorderDiagnosticSuite()
     else if isPinnedLayoutSelfTest {
         try RunPinnedLayoutSelfTests()

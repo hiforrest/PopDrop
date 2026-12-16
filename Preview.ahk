@@ -3,7 +3,7 @@
 ; bounded shared-memory copies and GDI presentation. Shell, WIC, file
 ; identity, hashing and cache I/O live in PopDropPreview.exe.
 
-global PREVIEW_PROTOCOL_VERSION := 5
+global PREVIEW_PROTOCOL_VERSION := 6
 global PREVIEW_MAP_BYTES := 4268288
 global PREVIEW_PATH_OFFSET := 256
 global PREVIEW_PATH_CHARS := 32768
@@ -142,7 +142,7 @@ LoadPreviewSettings(settingErrors := 0) {
     global PreviewCacheUnreferencedDays, PreviewDirectImageMaxFileMB
     global PreviewDirectImageMaxEdge, PreviewDirectImageMaxPixelsMP
     global PreviewDirectImageMaxExpandedMB, PreviewDocumentEnabled
-    global PreviewPdfEnabled, PreviewShowFileInfo
+    global PreviewPdfEnabled, PreviewShowFileInfo, PreviewCacheActive
 
     loadedEnabled := PreviewReadBoolean("Enabled", true, settingErrors)
     previousDocumentEnabled := PreviewDocumentEnabled
@@ -234,6 +234,14 @@ LoadPreviewSettings(settingErrors := 0) {
     PreviewShowFileInfo := PreviewReadBoolean(
         "ShowFileInfo", ConfigDefaultBoolean("Preview", "ShowFileInfo", true),
         settingErrors)
+    if previousCacheEnabled && !PreviewCacheEnabled {
+        PreviewCacheActive := false
+        SetTimer(PreviewBeginCachePass, 0)
+        SetTimer(PreviewSendNextCacheRequest, 0)
+        SetTimer(PreviewWriteScheduledCacheStatus, 0)
+        CancelNativeThumbnailCacheForSettings()
+        PreviewTerminateCacheHelper()
+    }
     enabledChanged := SetFilePreviewEnabled(loadedEnabled, false)
     if !enabledChanged
         && (previousSide != PreviewSide
@@ -967,6 +975,8 @@ PreviewSendRequest(command, path) {
         NumPut("uint", PreviewDirectImageMaxEdge, mapView, 60)
         NumPut("uint", PreviewDirectImageMaxPixelsMP, mapView, 64)
         NumPut("uint", PreviewDirectImageMaxExpandedMB, mapView, 68)
+        if PreviewCacheEnabled
+            CacheMaintenancePreviewChanged()
         NumPut("uint", PreviewCacheEnabled ? 1 : 0, mapView, 72)
         NumPut("uint", PreviewCacheMaxMB, mapView, 76)
         NumPut("uint", PreviewCacheMaxItems, mapView, 80)
@@ -1040,8 +1050,11 @@ PreviewPollResponse() {
         }
         status := response.Status
         if PreviewSession.DocumentGeneration {
-            PreviewFinishDocumentGeneration(status)
-            return
+            if status != 2 || !IsObject(response.Pixels) {
+                PreviewFinishDocumentGeneration(status)
+                return
+            }
+            PreviewSession.DocumentGeneration := false
         }
         if PreviewSession.CacheCommand {
             PreviewFinishCacheRequest(status = 2)
@@ -1186,14 +1199,14 @@ PreviewBeginDocumentGeneration(path) {
 }
 
 PreviewShowDocumentStatus() {
-    global PreviewSession
+    global PreviewSession, PreviewCacheEnabled
     if PreviewSession.State != "DocumentGenerating"
         && PreviewSession.State != "Loading"
         return
     PreviewSession.StatusKind := "initial"
     PreviewSession.StatusFrame := 0
     PreviewPresentStatusCard(
-        "首次预览正在生成…", "完成后将自动缓存", true)
+        "首次预览正在生成…", PreviewCacheEnabled ? "完成后将自动缓存" : "完成后将显示预览", true)
     SetTimer(PreviewDocumentAnimationTick, 350)
 }
 
@@ -1209,7 +1222,7 @@ PreviewShowDocumentLongStatus() {
 }
 
 PreviewDocumentAnimationTick() {
-    global PreviewSession
+    global PreviewSession, PreviewCacheEnabled
     if (PreviewSession.State != "DocumentGenerating"
         && PreviewSession.State != "Loading")
         || PreviewSession.StatusKind = "" {
@@ -1223,7 +1236,7 @@ PreviewDocumentAnimationTick() {
             "正在后台处理，稍后再次悬浮可查看", true, true)
     else
         PreviewPresentStatusCard(
-            "首次预览正在生成…", "完成后将自动缓存", true, true)
+            "首次预览正在生成…", PreviewCacheEnabled ? "完成后将自动缓存" : "完成后将显示预览", true, true)
 }
 
 PreviewDocumentHardTimeout() {
@@ -1989,7 +2002,9 @@ PreviewReleaseCanvasObjects(canvasDc, canvasBitmap, oldBitmap) {
 }
 
 PreviewQueueHoverCache(path, sourceKind) {
-    global PreviewHoverCacheQueue
+    global PreviewHoverCacheQueue, PreviewCacheEnabled
+    if !PreviewCacheEnabled
+        return
     ; 1=image cache, 4=text already cached by the foreground worker,
     ; 6=document cache. Only uncached original/Shell results need the
     ; low-priority hidden-session snapshot pass.

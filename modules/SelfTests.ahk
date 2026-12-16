@@ -1784,8 +1784,220 @@ RunCacheMaintenanceSelfTests() {
         && CacheMaintenanceShouldDelete(
             "Workspace", "workspace-deadbeef.ini", 999999, false, valid),
         "只清理已删除工作区的孤立快照")
+    AssertSelfTest(!CacheMaintenanceShouldDelete("Writing", "workspace-12345678.ini.writing", 10799, false, valid)
+        && CacheMaintenanceShouldDelete("Writing", "workspace-12345678.ini.writing", 10800, false, valid),
+        "运行缓存写入中间文件保留三小时")
+    AssertSelfTest(CacheMaintenanceNameKind("workspace-12345678.ini.writing.writing", false) = "Writing"
+        && CacheMaintenanceNameKind("user.part", false) = "",
+        "只识别已知写入者的中间文件")
+    AssertSelfTest(CacheMaintenancePreviewKind(RepeatCacheTestHex(64) ".png.writing", false) = "Writing"
+        && CacheMaintenancePreviewKind("user.png.part", false) = "",
+        "预览中间文件必须具有完整缓存键")
+    RunCacheMaintenanceDiskSelfTests()
     AssertSelfTest(RegExMatch(CacheMaintenanceToday(), "^\d{8}$"),
         "每日维护日期使用本地自然日")
+}
+
+RepeatCacheTestHex(width) {
+    return Format("{:0" width "X}", 1)
+}
+
+CacheMaintenanceTestFile(path, ageSeconds, bytes := 1) {
+    file := FileOpen(path, "w", "UTF-8-RAW")
+    file.Length := bytes
+    file.Close()
+    stamp := DateAdd(A_Now, -ageSeconds, "Seconds")
+    FileSetTime(stamp, path, "M")
+    FileSetTime(stamp, path, "A")
+    return path
+}
+
+CacheMaintenanceTestDrain(round) {
+    Loop 200 {
+        if !CacheMaintenanceCategoryReady(round.Runtime) && !CacheMaintenanceCategoryReady(round.Preview)
+            return
+        CacheMaintenanceRunBatch(round, 10000)
+        CacheMaintenanceSave(round)
+    }
+    throw Error("缓存维护测试超过批次数上限")
+}
+
+RunCacheMaintenanceDiskSelfTests() {
+    global CacheDir, CacheWritable, Workspaces, PanelVisible, CacheMaintenanceYieldRequested
+    global ActiveWorkspaceId, CurrentConfigFingerprint, PreviewCacheEnabled
+    global PreviewCacheMaxMB, PreviewCacheMaxItems, PreviewCacheUnreferencedDays
+    global RuntimeIndexAvailable, RuntimeIndexPath
+    saved := {Root: CacheDir, Writable: CacheWritable, Workspaces: Workspaces,
+        Visible: PanelVisible, Yield: CacheMaintenanceYieldRequested, Active: ActiveWorkspaceId,
+        Fingerprint: CurrentConfigFingerprint, Enabled: PreviewCacheEnabled,
+        MB: PreviewCacheMaxMB, Items: PreviewCacheMaxItems, Days: PreviewCacheUnreferencedDays,
+        IndexAvailable: RuntimeIndexAvailable, IndexPath: RuntimeIndexPath}
+    root := A_Temp "\PopDrop-T08-" DllCall("kernel32\GetCurrentProcessId", "uint") "-" A_TickCount
+    AssertSelfTest(!FileExist(root), "测试必须使用全新隔离目录")
+    DirCreate(root)
+    locked := 0, guard := 0, round := 0
+    try {
+        CloseRuntimeIndex()
+        CacheDir := root, CacheWritable := true, PanelVisible := false, CacheMaintenanceYieldRequested := false
+        ActiveWorkspaceId := "test-live", CurrentConfigFingerprint := "test-fingerprint"
+        Workspaces := [{Id: ActiveWorkspaceId, Sources: []}]
+        PreviewCacheEnabled := false, PreviewCacheMaxMB := 256, PreviewCacheMaxItems := 1000, PreviewCacheUnreferencedDays := 7
+        old := 9 * 86400
+        Loop 280
+            CacheMaintenanceTestFile(root "\unknown-" A_Index ".part", old)
+        Loop 30
+            CacheMaintenanceTestFile(root "\request-" Format("{:016X}-{:08X}", 1, A_Index) ".ini", old)
+        lockedPath := CacheMaintenanceTestFile(root "\request-0000000000000002-00000001.ini", old)
+        locked := DllCall("kernel32\CreateFileW", "wstr", lockedPath, "uint", 0x80000000,
+            "uint", 0, "ptr", 0, "uint", 3, "uint", 0, "ptr", 0, "ptr")
+        AssertSelfTest(locked != -1, "建立真实 Windows 文件占用")
+        activePath := CacheMaintenanceTestFile(root "\request-0000000000000003-00000001.ini", old)
+        guard := CacheMaintenanceWorkerGuard(activePath)
+        AssertSelfTest(guard != 0, "建立扫描 worker 活动标记")
+        young := CacheMaintenanceTestFile(root "\request-0000000000000004-00000001.ini", 60)
+        writingOld := CacheMaintenanceTestFile(root "\workspace-11111111.ini.writing", 10900)
+        writingYoung := CacheMaintenanceTestFile(root "\workspace-22222222.ini.writing", 10700)
+        live := CacheMaintenanceTestFile(root "\workspace-" HashString(ActiveWorkspaceId) ".ini", old)
+        stale := CacheMaintenanceTestFile(root "\workspace-deadbeef.ini", old)
+        recent := CacheMaintenanceTestFile(root "\workspace-feedbeef.ini", 6 * 86400)
+        legacy := CacheMaintenanceTestFile(root "\scan-cache-v3.ini", old)
+        legacy4 := CacheMaintenanceTestFile(root "\scan-cache-v4.ini", old)
+        ready := root "\ready-0000000000000005-00000001"
+        DirCreate(ready)
+        child := CacheMaintenanceTestFile(ready "\source-0001.ini", old)
+        unknownChild := CacheMaintenanceTestFile(ready "\user.txt", old)
+        FileSetTime(DateAdd(A_Now, -old, "Seconds"), ready, "M", "D")
+        Loop 5 {
+            stamp := DateAdd(A_Now, -A_Index, "Days")
+            CacheMaintenanceTestFile(root "\index.db.corrupt-" stamp, old)
+            CacheMaintenanceTestFile(root "\index.db.corrupt-" stamp "-wal", old)
+        }
+        preview := root "\preview-cache-v1"
+        DirCreate(preview)
+        expired := CacheMaintenanceTestFile(preview "\" Format("{:064X}", 10001) ".jpg", old)
+        tempOld := CacheMaintenanceTestFile(preview "\" Format("{:064X}", 10002) ".jpg.writing", 90000)
+        tempYoung := CacheMaintenanceTestFile(preview "\" Format("{:064X}", 10003) ".jpg.writing", 85000)
+        unknownPreview := CacheMaintenanceTestFile(preview "\user.part", old)
+        Loop 1002
+            CacheMaintenanceTestFile(preview "\" Format("{:064X}", A_Index) ".png", 10000 - A_Index)
+        ; Legacy false completion must not suppress today's round.
+        IniWrite(CacheMaintenanceToday(), root "\cache-maintenance.ini", "Maintenance", "CompletedDate")
+        IniWrite(1, root "\cache-maintenance.ini", "Maintenance", "LimitReached")
+        round := CacheMaintenanceLoad(root)
+        AssertSelfTest(round.CompletedDate = "", "旧版额度耗尽状态不能冒充完成")
+        CacheMaintenanceRunBatch(round, 0)
+        AssertSelfTest(round.Runtime.State = "Partial" && round.Runtime.LimitReached && round.CompletedDate = "", "时间额度只结束本批")
+        round.Turn := "Runtime"
+        CacheMaintenanceRunBatch(round, 10000)
+        AssertSelfTest(round.Runtime.State = "Partial" && round.Runtime.CheckedItems >= 256 && round.CompletedDate = "", "超过256项后保留续作状态")
+        CacheMaintenanceSave(round)
+        checked := round.Runtime.CheckedItems
+        round := 0
+        ; Directory changes between discovery and restart must not invalidate
+        ; the persisted checkpoint or prevent new names from being discovered.
+        extra := CacheMaintenanceTestFile(root "\request-0000000000000006-00000001.ini", old)
+        renamed := root "\request-0000000000000007-00000001.ini"
+        FileMove(root "\request-0000000000000001-00000001.ini", renamed)
+        FileDelete(root "\request-0000000000000001-00000002.ini")
+        round := CacheMaintenanceLoad(root)
+        AssertSelfTest(round.Runtime.CheckedItems = checked && round.CompletedDate = "", "重启恢复检查点")
+        round.Turn := "Runtime"
+        PanelVisible := true
+        CacheMaintenanceRunBatch(round, 10000)
+        AssertSelfTest(round.Runtime.State = "Yielded" && round.Runtime.CheckedItems = checked
+            && round.CompletedDate = "", "面板显示时让出且不丢失进度")
+        PanelVisible := false
+        ; Drive to the first deletion-limited batch, then restore the
+        ; processing cursor as well as the discovery checkpoint.
+        Loop 20 {
+            round.Turn := "Runtime"
+            CacheMaintenanceRunBatch(round, 10000)
+            if round.Runtime.Phase = "Process" && round.Runtime.RemovedItems >= 24
+                break
+        }
+        AssertSelfTest(round.Runtime.Phase = "Process" && round.Runtime.LimitReached
+            && round.CompletedDate = "", "删除额度耗尽不代表整轮完成")
+        CacheMaintenanceSave(round)
+        cursor := round.Runtime.Index
+        round := 0
+        round := CacheMaintenanceLoad(root)
+        AssertSelfTest(round.Runtime.Index = cursor && round.CompletedDate = "", "恢复处理阶段游标")
+        CacheMaintenanceTestDrain(round)
+        AssertSelfTest(!FileExist(extra) && !FileExist(renamed), "重启后处理新增、重命名及已消失的项目")
+        AssertSelfTest(round.Runtime.State = "RetryPending" && round.Preview.State = "Completed" && round.CompletedDate = "", "失败隔离且预览独立完成")
+        Loop 30
+            AssertSelfTest(!FileExist(root "\request-" Format("{:016X}-{:08X}", 1, A_Index) ".ini"), "多批删除全部过期请求")
+        AssertSelfTest(FileExist(lockedPath) && FileExist(activePath) && FileExist(young)
+            && FileExist(writingYoung) && !FileExist(writingOld) && FileExist(live) && !FileExist(stale)
+            && FileExist(recent) && !FileExist(legacy) && FileExist(legacy4), "运行缓存期限、活动文件及迁移失败保护")
+        AssertSelfTest(!FileExist(child) && FileExist(unknownChild) && FileExist(root "\unknown-280.part"), "结果目录不递归删除未知文件")
+        AssertSelfTest(!FileExist(expired) && !FileExist(tempOld) && FileExist(tempYoung) && FileExist(unknownPreview), "关闭预览缓存仍清理过期文件")
+        AssertSelfTest(!FileExist(preview "\" Format("{:064X}", 1) ".png")
+            && !FileExist(preview "\" Format("{:064X}", 2) ".png")
+            && FileExist(preview "\" Format("{:064X}", 3) ".png"), "1000项上限按最近使用顺序淘汰")
+        groups := 0
+        Loop Files, root "\index.db.corrupt-*", "F"
+            groups += 1
+        AssertSelfTest(groups = 6, "损坏数据库最多保留三组")
+        DllCall("kernel32\CloseHandle", "ptr", locked), locked := 0
+        DllCall("kernel32\CloseHandle", "ptr", guard), guard := 0
+        ; Test migration through the current reader and SQLite age policy.
+        FileDelete(legacy4), FileDelete(live)
+        snapshot := {WorkspaceId: ActiveWorkspaceId, Fingerprint: CurrentConfigFingerprint,
+            Folders: [], Recent: [{Path: "C:\T08-test.txt", Name: "T08-test.txt", Modified: "20260101000000"}]}
+        WriteScanResultAtomic(snapshot, legacy4)
+        IniWrite(4, legacy4, "Meta", "Version")
+        AssertSelfTest(InitializeRuntimeIndex(), "初始化隔离 SQLite 数据库")
+        for id in ["test-old", "test-young", "test-live"]
+            AssertSelfTest(RuntimeIndexSaveSnapshot(snapshot, id, CurrentConfigFingerprint), "构造 SQLite 快照")
+        RuntimeIndexExec("UPDATE workspace_snapshot SET updated_at='" DateAdd(A_Now, -8, "Days") "' WHERE workspace_id IN ('test-old','test-live');")
+        ; Conflicting target must not be overwritten, and a verified target
+        ; left by an interrupted migration must be reusable.
+        CacheMaintenanceTestFile(live, 0)
+        AssertSelfTest(!CacheMaintenanceMigrateV4(legacy4) && FileExist(legacy4), "迁移目标冲突时保留原文件")
+        FileDelete(live)
+        AssertSelfTest(CacheMaintenanceMigrateV4(legacy4) && FileExist(legacy4), "模拟目标已提交但尚未删除源文件的中断")
+        ; The active SQLite snapshot has the same visible content as v4.
+        round.Runtime.NextAt := A_Now
+        CacheMaintenanceTestDrain(round)
+        AssertSelfTest(round.CompletedDate = CacheMaintenanceToday() && !FileExist(legacy4)
+            && IsObject(LoadWorkspaceSnapshot(ActiveWorkspaceId, CurrentConfigFingerprint)), "重试完成且 v4 通过当前读取路径验证后淘汰")
+        AssertSelfTest(!IsObject(RuntimeIndexLoadSnapshot("test-old", CurrentConfigFingerprint))
+            && IsObject(RuntimeIndexLoadSnapshot("test-young", CurrentConfigFingerprint))
+            && IsObject(RuntimeIndexLoadSnapshot("test-live", CurrentConfigFingerprint)), "SQLite 只删除超过7天的已删除工作区")
+        AssertSelfTest(!FileExist(lockedPath) && !FileExist(activePath), "释放占用后自动重试清理")
+        ; Capacity test uses a smaller configured limit to avoid a large fixture.
+        PreviewCacheMaxMB := 16, PreviewCacheMaxItems := 50000
+        large := CacheMaintenanceTestFile(preview "\" Format("{:064X}", 20001) ".jpg", 20000, 17 * 1048576)
+        round := CacheMaintenanceNewRound(root)
+        CacheMaintenanceTestDrain(round)
+        AssertSelfTest(!FileExist(large) && FileExist(unknownPreview), "容量超限按 LRU 淘汰，不删除未知文件")
+        AssertSelfTest(FileExist(root "\index.db"), "当前数据库保留")
+        ; WAL/SHM are never eligible for lifecycle deletion, regardless of age.
+        AssertSelfTest(CacheMaintenanceNameKind("index.db-wal", false) = ""
+            && CacheMaintenanceNameKind("index.db-shm", false) = ""
+            && CacheMaintenanceNameKind("index.db", false) = "", "当前数据库及活动伴随文件不属于删除候选")
+        FileAppend("broken", root "\cache-maintenance.ini", "UTF-8-RAW")
+        round := CacheMaintenanceLoad(root)
+        AssertSelfTest(round.CompletedDate = "" && FileExist(unknownPreview), "损坏检查点安全重建")
+        FileAppend("Ticket 08：缓存维护隔离自测 PASS（通过）`n", "*", "UTF-8")
+    } finally {
+        if locked && locked != -1
+            DllCall("kernel32\CloseHandle", "ptr", locked)
+        if guard
+            DllCall("kernel32\CloseHandle", "ptr", guard)
+        round := 0
+        CloseRuntimeIndex()
+        CacheDir := saved.Root, CacheWritable := saved.Writable, Workspaces := saved.Workspaces
+        PanelVisible := saved.Visible, CacheMaintenanceYieldRequested := saved.Yield
+        ActiveWorkspaceId := saved.Active, CurrentConfigFingerprint := saved.Fingerprint
+        PreviewCacheEnabled := saved.Enabled, PreviewCacheMaxMB := saved.MB
+        PreviewCacheMaxItems := saved.Items, PreviewCacheUnreferencedDays := saved.Days
+        RuntimeIndexPath := saved.IndexPath
+        if saved.IndexAvailable
+            InitializeRuntimeIndex()
+        try DirDelete(root, true)
+    }
 }
 
 RunCrossGroupDropSelfTests() {

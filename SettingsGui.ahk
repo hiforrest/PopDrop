@@ -1622,7 +1622,7 @@ BuildDisplaySettingsPage(c, tabs) {
     c.PreviewSide := AddUiDropDownList(g, "x615 y469 w120",
         ["自动", "右侧", "左侧"])
     c.PreviewCacheEnabled := g.AddCheckBox("x755 y470",
-        "后台生成静态快照")
+        "使用静态快照缓存")
     ; Keep the secondary preview integrations clear of the file-info option.
     ; Both rows move together so their established spacing remains unchanged.
     g.AddText("x220 y523 w100", "PDFium 组件：")

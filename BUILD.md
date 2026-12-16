@@ -1,7 +1,7 @@
 # PopDrop 构建与验证
 
 PopDrop 主程序使用 AutoHotkey v2；外部内容投放和文件预览 helper 使用 Windows C++。
-当前源码版本为 v2.1.9，配置版本为 31。
+当前源码版本为 v2.2.0，配置版本为 31。
 
 ## 环境
 
@@ -34,6 +34,33 @@ AutoHotkey64.exe /ErrorStdOut .\PopDrop.ahk --self-test
 ```
 
 专项自测覆盖排列边界、配置往返、异步保存竞争、原生布局及窗口宽度变化、连续跨行与行内排序。使用临时配置和原生测试控件，无需人工操作鼠标；全量自测也包含该专项。退出码为 0 表示该次自测成功。真实鼠标交互、绘制和主观响应速度仍以 Windows 人工验收为准，验收记录见 [Ticket 06](.scratch/popdrop-i1/issues/06-pinned-items-manual-line-breaks.md)。
+
+## 缓存生命周期专项验证（Ticket 08）
+
+先退出正在运行的 PopDrop，覆盖本轮正式源码，在完整 repository 中执行：
+
+```powershell
+Set-Location -LiteralPath 'D:\_P\26\PopDrop-dev\dev'
+$ahk = 'C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe'
+if (-not (Test-Path -LiteralPath $ahk)) { $ahk = (Get-Command AutoHotkey64.exe -ErrorAction Stop).Source }
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\native\build.ps1
+if ($LASTEXITCODE -ne 0) { throw '原生构建不通过，停止测试' }
+foreach ($argsList in @(
+    @('/ErrorStdOut', '/Validate', '.\PopDrop.ahk'),
+    @('/ErrorStdOut', '.\PopDrop.ahk', '--self-test-cache-maintenance'),
+    @('/ErrorStdOut', '.\PopDrop.ahk', '--self-test')
+)) {
+    & $ahk @argsList | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "不通过：$($argsList -join ' ')" }
+    Write-Host "通过：$($argsList -join ' ')"
+}
+```
+
+专项自测使用全新临时缓存目录，覆盖期限、分类、检查/删除额度、检查点恢复、
+前台让出、失败重试、v4 迁移、SQLite 快照与预览 LRU；不使用真实用户缓存目录。
+Helper 协议已升为 6，必须先重新编译 x64/x86 Helper，随后用源码模式启动验证。
+真实面板响应、原生 Helper 并发和实际历史缓存处理仍需 Windows 人工验收。
+自测失败时保留完整错误输出，不将未执行项目判为通过。
 
 ## 构建外部投放 helper
 

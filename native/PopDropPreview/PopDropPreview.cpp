@@ -53,7 +53,7 @@
 namespace {
 
 constexpr uint32_t kMagic = 0x56504450; // PDPV
-constexpr uint32_t kProtocolVersion = 5;
+constexpr uint32_t kProtocolVersion = 6;
 constexpr size_t kMapBytes = 4268288;
 constexpr size_t kPathOffset = 256;
 constexpr size_t kPathChars = 32768;
@@ -504,17 +504,54 @@ cleanup:
     return valid ? Hex(digest.data(), digest.size()) : L"";
 }
 
+// Both native sessions and the AHK maintenance owner use this mutex. A
+// foreground request never waits for maintenance; it can render directly.
+class PreviewCacheLock {
+    HANDLE handle_ = nullptr;
+    bool owned_ = false;
+public:
+    PreviewCacheLock() {
+        handle_ = CreateMutexW(nullptr, FALSE, L"Local\\PopDrop.PreviewCache.v1");
+        if (handle_) {
+            const DWORD wait = WaitForSingleObject(handle_, 0);
+            owned_ = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;
+        }
+    }
+    ~PreviewCacheLock() {
+        if (owned_) ReleaseMutex(handle_);
+        if (handle_) CloseHandle(handle_);
+    }
+    PreviewCacheLock(const PreviewCacheLock&) = delete;
+    PreviewCacheLock& operator=(const PreviewCacheLock&) = delete;
+    explicit operator bool() const { return owned_; }
+};
+
 bool IsSafeCacheRoot(const std::wstring& root) {
-    if (root.empty())
+    if (root.empty()) return false;
+    const std::filesystem::path path(root);
+    if (!path.is_absolute() || path.root_name().wstring().size() != 2
+        || path.lexically_normal() != path
+        || _wcsicmp(path.filename().c_str(), L"preview-cache-v1") != 0)
         return false;
-    std::filesystem::path path(root);
-    if (_wcsicmp(path.filename().c_str(), L"preview-cache-v1") != 0)
-        return false;
+    for (auto parent = path.parent_path(); parent != parent.root_path();
+         parent = parent.parent_path()) {
+        const DWORD attr = GetFileAttributesW(parent.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)
+            || (attr & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    }
     const DWORD attributes = GetFileAttributesW(root.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES)
-        return CreateDirectoryW(root.c_str(), nullptr) != FALSE;
+        return GetLastError() == ERROR_FILE_NOT_FOUND
+            && CreateDirectoryW(root.c_str(), nullptr) != FALSE;
     return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0
         && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+}
+
+bool IsSafeCacheLeaf(const std::filesystem::path& path) {
+    const DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES)
+        return GetLastError() == ERROR_FILE_NOT_FOUND;
+    return !(attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
 }
 
 WICBitmapTransformOptions ReadOrientation(IWICBitmapFrameDecode* frame) {
@@ -1555,8 +1592,9 @@ bool DecodeShellCache(const std::wstring& path, UINT maxWidth,
 
 bool DecodeCache(const Request& request, const FileIdentity& identity,
                  Image& image) {
-    if (!request.cacheEnabled || !IsSafeCacheRoot(request.cacheRoot))
-        return false;
+    if (!request.cacheEnabled) return false;
+    PreviewCacheLock lock;
+    if (!lock || !IsSafeCacheRoot(request.cacheRoot)) return false;
     const std::wstring key = CacheKey(request, identity);
     if (key.empty())
         return false;
@@ -1565,7 +1603,8 @@ bool DecodeCache(const Request& request, const FileIdentity& identity,
             std::filesystem::path(request.cacheRoot) / (key + extension);
         WIN32_FILE_ATTRIBUTE_DATA data{};
         if (!GetFileAttributesExW(candidate.c_str(),
-                GetFileExInfoStandard, &data))
+                GetFileExInfoStandard, &data)
+            || (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
             continue;
         const uint64_t bytes =
             (static_cast<uint64_t>(data.nFileSizeHigh) << 32)
@@ -1582,10 +1621,14 @@ bool DecodeCache(const Request& request, const FileIdentity& identity,
             if (file != INVALID_HANDLE_VALUE) {
                 FILETIME now{};
                 GetSystemTimeAsFileTime(&now);
-                SetFileTime(file, nullptr, &now, nullptr);
+                // Last-write is an explicit, durable use marker even when
+                // NTFS automatic access-time updates are disabled.
+                const bool touched = SetFileTime(file, nullptr, &now, &now) != FALSE;
                 CloseHandle(file);
+                if (touched) return true;
             }
-            return true;
+            // Do not serve a cache hit whose use could not be recorded.
+            return false;
         }
         DeleteFileW(candidate.c_str()); // corrupt, key-validated cache only
     }
@@ -1674,8 +1717,7 @@ bool WriteCache(const Request& request, const FileIdentity& identity,
                 uint32_t* failureStatusOut = nullptr) {
     if (failureStatusOut)
         *failureStatusOut = kStatusNoContent;
-    if (!request.cacheEnabled || !IsSafeCacheRoot(request.cacheRoot))
-        return false;
+    if (!request.cacheEnabled) return false;
     const std::wstring key = CacheKey(request, identity);
     if (key.empty())
         return false;
@@ -1709,7 +1751,12 @@ bool WriteCache(const Request& request, const FileIdentity& identity,
             / (key + (png ? L".png" : L".jpg"));
         const std::filesystem::path temporary =
             finalPath.wstring() + L".writing";
-        DeleteFileW(temporary.c_str());
+        PreviewCacheLock lock;
+        if (!lock || !IsSafeCacheRoot(request.cacheRoot)
+            || !IsSafeCacheLeaf(finalPath) || !IsSafeCacheLeaf(temporary))
+            return false;
+        if (!DeleteFileW(temporary.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND)
+            return false;
         if (!EncodeImage(temporary, image, png, 0.82f)) {
             DeleteFileW(temporary.c_str());
             continue;
@@ -1734,104 +1781,23 @@ bool WriteCache(const Request& request, const FileIdentity& identity,
     return false; // Immediate preview is unaffected by cache refusal.
 }
 
-bool IsCacheName(const std::wstring& name) {
-    const size_t dot = name.rfind(L'.');
-    if (dot != 64)
-        return false;
-    const std::wstring extension = name.substr(dot);
-    if (_wcsicmp(extension.c_str(), L".png") != 0
-        && _wcsicmp(extension.c_str(), L".jpg") != 0)
-        return false;
-    for (size_t i = 0; i < 64; ++i) {
-        if (!std::iswxdigit(name[i]))
-            return false;
-    }
-    return true;
-}
-
-void CleanCache(const Request& request) {
-    if (!IsSafeCacheRoot(request.cacheRoot))
-        return;
-    struct Entry {
-        std::filesystem::path path;
-        uint64_t bytes;
-        FILETIME access;
-    };
-    std::vector<Entry> entries;
-    uint64_t total = 0;
-    const std::filesystem::path search =
-        std::filesystem::path(request.cacheRoot) / L"*";
-    WIN32_FIND_DATAW data{};
-    HANDLE find = FindFirstFileW(search.c_str(), &data);
-    if (find == INVALID_HANDLE_VALUE)
-        return;
-    const ULONGLONG now = [] {
-        FILETIME value{};
-        GetSystemTimeAsFileTime(&value);
-        return (static_cast<ULONGLONG>(value.dwHighDateTime) << 32)
-            | value.dwLowDateTime;
-    }();
-    do {
-        if ((data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY
-                | FILE_ATTRIBUTE_REPARSE_POINT)) != 0)
-            continue;
-        const std::wstring name(data.cFileName);
-        const std::filesystem::path path =
-            std::filesystem::path(request.cacheRoot) / name;
-        const auto hasSuffix = [&name](const wchar_t* suffix) {
-            const size_t suffixLength = wcslen(suffix);
-            return name.size() >= suffixLength
-                && _wcsicmp(name.c_str() + name.size() - suffixLength,
-                    suffix) == 0;
-        };
-        if (name.size() > 8
-            && (hasSuffix(L".writing") || hasSuffix(L".part"))) {
-            const ULONGLONG write =
-                (static_cast<ULONGLONG>(data.ftLastWriteTime.dwHighDateTime)
-                    << 32) | data.ftLastWriteTime.dwLowDateTime;
-            if (now > write + 24ull * 60 * 60 * 10000000)
-                DeleteFileW(path.c_str());
-            continue;
-        }
-        if (!IsCacheName(name))
-            continue;
-        const uint64_t bytes =
-            (static_cast<uint64_t>(data.nFileSizeHigh) << 32)
-            | data.nFileSizeLow;
-        entries.push_back({path, bytes, data.ftLastAccessTime});
-        total += bytes;
-    } while (FindNextFileW(find, &data));
-    FindClose(find);
-    std::sort(entries.begin(), entries.end(),
-        [](const Entry& left, const Entry& right) {
-            return CompareFileTime(&left.access, &right.access) < 0;
-        });
-    const ULONGLONG retention =
-        static_cast<ULONGLONG>(request.cacheUnreferencedDays)
-        * 24 * 60 * 60 * 10000000;
-    entries.erase(std::remove_if(entries.begin(), entries.end(),
-        [&](const Entry& entry) {
-            const ULONGLONG access =
-                (static_cast<ULONGLONG>(entry.access.dwHighDateTime) << 32)
-                | entry.access.dwLowDateTime;
-            if (now <= access + retention)
-                return false;
-            if (DeleteFileW(entry.path.c_str())) {
-                total -= entry.bytes;
-                return true;
-            }
-            return false;
-        }), entries.end());
-    const uint64_t maxBytes =
-        static_cast<uint64_t>(request.cacheMaxMB) * 1024 * 1024;
-    size_t index = 0;
-    while ((total > maxBytes
-            || entries.size() - index > request.cacheMaxItems)
-        && index < entries.size()) {
-        if (DeleteFileW(entries[index].path.c_str()))
-            total -= entries[index].bytes;
-        ++index;
-    }
+// With disk caching disabled, generation still supplies pixels to the
+// caller. It must not create a disk cache just to display a thumbnail.
+uint32_t GenerateUncached(const Request& request, Image& image) {
+    FileIdentity identity;
+    DWORD attributes = 0;
+    if (!GetIdentity(request.path, identity, attributes))
+        return kStatusInaccessible;
+    if ((IsPdfDocument(request.path) || IsDocxDocument(request.path))
+        && LooksPasswordProtected(request.path)) return kStatusPasswordProtected;
+    uint32_t status = kStatusNoContent;
+    if ((IsTextDocument(request.path) && RenderTextDocument(request, image, status))
+        || (IsDocxDocument(request.path) && RenderDocxDocument(request, image, status))
+        || (IsPdfDocument(request.path) && RenderPdfFirstPage(request, image, status))
+        || DecodeWicFile(request.path, request.maxWidth, request.maxHeight, request, image)
+        || DecodeShellThumbnail(request.path, request.maxWidth, request.maxHeight, false, image))
+        return kStatusReady;
+    return status;
 }
 
 uint32_t AcquirePreview(const Request& request, Image& image,
@@ -1963,6 +1929,17 @@ int RunShared(const std::wstring& base) {
         if (request.command == kCommandCache
             || request.command == kCommandGenerateDocument) {
             SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS);
+            const bool wantsPixels = request.command == kCommandGenerateDocument
+                || base.rfind(L"Local\\PopDropThumbnail-", 0) == 0;
+            if (!request.cacheEnabled) {
+                Image image;
+                const uint32_t status = wantsPixels
+                    ? GenerateUncached(request, image) : kStatusNoContent;
+                SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+                Publish(mapping, request, responseEvent,
+                    status == kStatusReady ? &image : nullptr, 4, status);
+                continue;
+            }
             FileIdentity identity;
             DWORD attributes = 0;
             const bool accessible = GetIdentity(
@@ -1972,9 +1949,20 @@ int RunShared(const std::wstring& base) {
             uint32_t failureStatus = kStatusCorruptOrUnsupported;
             const bool success = accessible && !passwordProtected
                 && WriteCache(request, identity, &failureStatus);
-            CleanCache(request);
+            if (!success && accessible && !passwordProtected && wantsPixels) {
+                Image image;
+                const uint32_t status = GenerateUncached(request, image);
+                SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+                Publish(mapping, request, responseEvent,
+                    status == kStatusReady ? &image : nullptr, 4, status);
+                continue;
+            }
             SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
             if (SameRequest(mapping, request)) {
+                Field<uint32_t>(mapping, 128) = 0;
+                Field<uint32_t>(mapping, 132) = 0;
+                Field<uint32_t>(mapping, 136) = 0;
+                Field<uint32_t>(mapping, 140) = 0;
                 Field<uint32_t>(mapping, 12) = success ? kStatusReady
                     : (!accessible ? kStatusInaccessible
                     : (passwordProtected ? kStatusPasswordProtected
