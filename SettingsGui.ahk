@@ -292,7 +292,7 @@ SettingsNavigationSelected(c, tree, item) {
 LoadSettingsIntoDraft() {
     global GlobalOpenFileMode, ConfiguredHotkey, DoubleHotkeyWorkspaceId
     global LastFileWorkspaceId, MainHotkeyWorkspaceMode
-    global WindowMode, EscapeHidesPanel
+    global WindowMode, EscapeHidesPanel, SuppressPanelInFullscreen
     global DefaultContextMenu
     global ShowRecentSidebar, RecentFileCount, MaxFilesPerFolder, SortMode
     global LastValidFolderSettings, OpenApps, TransferFavorites, RecentTargets
@@ -359,6 +359,7 @@ LoadSettingsIntoDraft() {
             LastFileWorkspaceId: LastFileWorkspaceId,
             WindowMode: WindowMode,
             EscapeHidesPanel: EscapeHidesPanel,
+            SuppressPanelInFullscreen: SuppressPanelInFullscreen,
             ShowRecentSidebar: ShowRecentSidebar,
             RecentFileCount: RecentFileCount,
             MaxFilesPerFolder: MaxFilesPerFolder,
@@ -594,6 +595,10 @@ BuildGeneralSettingsPage(c, tabs) {
         ["始终置顶", "临时置顶（失去焦点后隐藏）", "普通窗口"])
     c.EscapeHide := g.AddCheckBox("x220 y348",
         "按 Esc 隐藏 PopDrop")
+    c.SuppressPanelInFullscreen := g.AddCheckBox("x500 y340 w490 h22",
+        "全屏应用时禁止自动唤出面板")
+    g.AddText("x520 y363 w470 h18 c666666",
+        "仅限制主快捷键和工作区快捷键；托盘命令不受影响。")
 
     g.AddGroupBox("x200 y393 w818 h116", "右键菜单 · 应用于所有工作区")
     c.ContextMenuPopDrop := g.AddRadio(
@@ -629,6 +634,7 @@ BuildGeneralSettingsPage(c, tabs) {
         "Change", GeneralControlChanged.Bind(c))
     c.WindowMode.OnEvent("Change", GeneralControlChanged.Bind(c))
     c.EscapeHide.OnEvent("Click", GeneralControlChanged.Bind(c))
+    c.SuppressPanelInFullscreen.OnEvent("Click", GeneralControlChanged.Bind(c))
     c.ContextMenuPopDrop.OnEvent("Click", GeneralControlChanged.Bind(c))
     c.ContextMenuSystem.OnEvent("Click", GeneralControlChanged.Bind(c))
     c.EnableUrlFallback.OnEvent("Click", GeneralControlChanged.Bind(c))
@@ -1821,6 +1827,7 @@ LoadGeneralControls(c) {
                 ? 2 : 1)
         c.WindowMode.Choose(WindowModeToIndex(d.WindowMode))
         c.EscapeHide.Value := d.EscapeHidesPanel
+        c.SuppressPanelInFullscreen.Value := d.SuppressPanelInFullscreen
         c.ContextMenuPopDrop.Value :=
             d.DefaultContextMenu != CONTEXT_MENU_SYSTEM
         c.ContextMenuSystem.Value :=
@@ -1914,6 +1921,7 @@ GeneralControlChanged(c, *) {
     d.WindowMode := [WINDOW_MODE_ALWAYS_ON_TOP,
         WINDOW_MODE_TEMPORARY, WINDOW_MODE_NORMAL][Max(1, c.WindowMode.Value)]
     d.EscapeHidesPanel := !!c.EscapeHide.Value
+    d.SuppressPanelInFullscreen := !!c.SuppressPanelInFullscreen.Value
     d.DefaultContextMenu := c.ContextMenuSystem.Value
         ? CONTEXT_MENU_SYSTEM : CONTEXT_MENU_POPDROP
     if previousContextMenu != d.DefaultContextMenu
@@ -3837,6 +3845,7 @@ SettingsGeneralEntries(draft) {
         "MainHotkeyWorkspaceMode", {Section: "General", Key: "MainHotkeyWorkspaceMode", Value: ParseMainHotkeyWorkspaceMode(g.MainHotkeyWorkspaceMode)},
         "WindowMode", {Section: "General", Key: "WindowMode", Value: g.WindowMode},
         "EscapeHidesPanel", {Section: "General", Key: "EscapeHidesPanel", Value: g.EscapeHidesPanel ? "1" : "0"},
+        "SuppressPanelInFullscreen", {Section: "General", Key: "SuppressPanelInFullscreen", Value: g.SuppressPanelInFullscreen ? "1" : "0"},
         "MaxFilesPerFolder", {Section: "General", Key: "MaxFilesPerFolder", Value: g.MaxFilesPerFolder},
         "SortMode", {Section: "General", Key: "SortMode", Value: g.SortMode},
         "ShowRecentSidebar", {Section: "General", Key: "ShowRecentSidebar", Value: g.ShowRecentSidebar ? "1" : "0"},
@@ -4652,7 +4661,8 @@ CaptureSettingsRuntime(c, plan) {
 ApplySettingsScalarChanges(c, entries) {
     global ConfigPath, ConfiguredHotkey, DoubleHotkeyWorkspaceId
     global MainHotkeyWorkspaceMode, DefaultContextMenu, WindowMode
-    global EscapeHidesPanel, UiScaleMode, UiScalePercent, UiScaleFactor
+    global EscapeHidesPanel, SuppressPanelInFullscreen
+    global UiScaleMode, UiScalePercent, UiScaleFactor
     global WindowWidth, WindowHeight, ThumbnailPolicy, ThumbnailSize
     global ThumbnailHorizontalGap, ThumbnailVerticalGap
     global FileViewGroupTopSpacing, FileViewGroupBottomSpacing, ThumbnailTextLines
@@ -4677,6 +4687,8 @@ ApplySettingsScalarChanges(c, entries) {
                 WindowMode := value
             case "EscapeHidesPanel":
                 EscapeHidesPanel := value = "1"
+            case "SuppressPanelInFullscreen":
+                SuppressPanelInFullscreen := value = "1"
             case "ContentUpdateMode":
                 ContentUpdateMode := value
             case "ShowRecentSidebar":

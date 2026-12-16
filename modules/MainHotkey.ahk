@@ -17,7 +17,7 @@ class MainHotkeyInputState {
         this.LastGap := -1
     }
 
-    KeyDown(tick, textAvailable) {
+    KeyDown(tick, textAvailable, suppressed := false) {
         this.LastGap := -1
         if tick < this.RegistrationTick || tick < this.LastEdgeTick {
             this.LastDecision := "stale-down"
@@ -31,6 +31,13 @@ class MainHotkeyInputState {
         this.LastEdgeTick := tick
         if this.SuspendDepth || tick < this.CancelTick {
             this.LastDecision := "cancelled-down"
+            return false
+        }
+        if suppressed {
+            ; Consume the physical press, but do not let it start or complete
+            ; a double/hold gesture after the foreground changes.
+            this.Reset(tick)
+            this.LastDecision := "fullscreen-suppressed"
             return false
         }
         first := this.First
@@ -186,14 +193,15 @@ MainHotkeyReleaseName(hotkeyName) {
 ; Reuse AHK's keyboard hook for both edges so a down/up/down sequence
 ; queued during a Critical workspace switch is processed in input order.
 ; No polling of the *current* physical state for historical events.
-InstallMainHotkeyBindings(hotkeyName, input, textAvailable, onQueued) {
+InstallMainHotkeyBindings(hotkeyName, input, textAvailable, onQueued,
+    shouldSuppress := 0) {
     if RegExMatch(Trim(hotkeyName), "i)\s+Up$")
         throw Error("主快捷键必须在按下时触发。")
     downName := MainHotkeyDownName(hotkeyName)
     releaseName := MainHotkeyReleaseName(hotkeyName)
     input.RegistrationTick := MainHotkeyClock()
     Hotkey(downName,
-        CollectMainHotkeyDown.Bind(input, textAvailable, onQueued), "On T1 B0")
+        CollectMainHotkeyDown.Bind(input, textAvailable, onQueued, shouldSuppress), "On T1 B0")
     try {
         if releaseName = ""
             throw Error("主快捷键没有可识别的释放键。")
@@ -211,13 +219,17 @@ InstallMainHotkeyBindings(hotkeyName, input, textAvailable, onQueued) {
     return releaseName
 }
 
-CollectMainHotkeyDown(input, textAvailable, onQueued, *) {
+CollectMainHotkeyDown(input, textAvailable, onQueued, shouldSuppress, *) {
     tick := MainHotkeyEventTick()
     ; These are top-level hotkey threads. Do not turn Critical off before
     ; returning: an intervening timer could suspend the collector while its
     ; T1/B0 hotkey slot is still occupied, losing a later edge.
     Critical("On")
-    action := input.KeyDown(tick, textAvailable.Call())
+    suppressed := !input.Held && !input.SuspendDepth
+        && IsObject(shouldSuppress) && shouldSuppress.Call()
+    action := input.KeyDown(tick, textAvailable.Call(), suppressed)
+    if input.LastDecision = "fullscreen-suppressed"
+        CancelMainHotkeyHoldTimer(input)
     MainHotkeyTraceMark("key-down", "input_tick=" tick
         . ";accepted=" (IsObject(action) ? action.Kind : "none")
         . ";decision=" input.LastDecision ";gap_ms=" input.LastGap

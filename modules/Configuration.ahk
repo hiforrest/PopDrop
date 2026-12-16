@@ -708,7 +708,7 @@ LoadSettingsCore() {
     global MODE_FILES, MODE_LAUNCHER
     global SCOPE_FILES_ONLY, SCOPE_RECURSIVE_FILES, FOLDER_TIME_MODIFIED
     global OpenApps, TransferFavorites, TransferFavoriteLabels, RecentTargets
-    global GlobalExcludedFolderNames, EscapeHidesPanel
+    global GlobalExcludedFolderNames, EscapeHidesPanel, SuppressPanelInFullscreen
     global LastOpenProgramDir, LastTransferTargetDir
     global OpenAppsConfigNeedsMigration
     global GlobalOpenFileMode, OPEN_MODE_DOUBLE
@@ -768,6 +768,7 @@ LoadSettingsCore() {
     }
     EscapeHidesPanel := IniRead(
         ConfigPath, "General", "EscapeHidesPanel", "1") = "1"
+    SuppressPanelInFullscreen := ReadSuppressPanelInFullscreen(ConfigPath)
     GlobalExcludedFolderNames := LoadGlobalExcludedFolderNames()
     GlobalNoiseFilter := LoadNoiseFilterConfig()
     LoadExternalTransferSettings()
@@ -1168,6 +1169,10 @@ ResolveMainHotkeyAction(kind, visible, activeId, lastFileId,
 }
 
 ; ──── 配置验证与筛选函数 ────
+
+ReadSuppressPanelInFullscreen(path) {
+    return IniRead(path, "General", "SuppressPanelInFullscreen", "0") = "1"
+}
 
 ParseGlobalOpenFileMode(raw) {
     global OPEN_MODE_DOUBLE, OPEN_MODE_SINGLE

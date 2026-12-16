@@ -1343,6 +1343,7 @@ RunWorkspaceSelfTests() {
 RunMainHotkeySelfTests() {
     global LastFileWorkspaceId, MainHotkeyInput
     global PanelShowFinishGeneration, PanelVisible
+    RunFullscreenHotkeySelfTests()
     ; Time is input evidence, not the completion time of a UI action.
     for interval in [100, 300, 400, 500, 599, 600, 601, 700] {
         input := MainHotkeyInputState()
@@ -1666,6 +1667,97 @@ RunMainHotkeySelfTests() {
     workspaces[3].Valid := false
     AssertSelfTest(ResolveMainHotkeyTextId("text-a", workspaces) = "",
         "无效配置的文本目标不能跳转")
+}
+
+; Ticket 07: test the observable gesture actions, screen geometry and
+; actual settings commit/apply against a temporary configuration.
+RunFullscreenHotkeySelfTests() {
+    global ConfigPath, LoadedConfigStamp, SuppressPanelInFullscreen, CONFIG_VERSION
+    input := MainHotkeyInputState()
+    AssertSelfTest(!input.KeyDown(1000, true, true)
+        && !IsObject(input.Take()), "全屏：主快捷键单按不产生动作")
+    AssertSelfTest(!input.KeyDown(1700, true, false)
+        && !IsObject(input.KeyUp(1800, true)) && !IsObject(input.Take()),
+        "全屏开始的长按和重复按键不补发动作，即使已退出全屏")
+    input.KeyDown(1900, true, true)
+    input.KeyUp(1950, true)
+    input.KeyDown(2000, true, true)
+    input.KeyUp(2050, true)
+    AssertSelfTest(!IsObject(input.Take()), "全屏：双按不唤出文本区")
+    input.KeyDown(2100, true)
+    AssertSelfTest(input.Take().Kind = "Single", "退出全屏后下一按为正常单按")
+    input.KeyUp(2150, true)
+    input.KeyDown(2200, true, true)
+    input.KeyUp(2250, true)
+    input.KeyDown(2300, true)
+    AssertSelfTest(input.Take().Kind = "Single", "被屏蔽的按键切断双按手势")
+
+    ; MONITORINFO.rcMonitor is at offset 4; RECT uses signed physical pixels.
+    monitor := Buffer(40, 0)
+    NumPut("uint", 40, "int", -1920, "int", -120,
+        "int", 0, "int", 960, monitor)
+    frame := Buffer(16, 0)
+    NumPut("int", -1920, "int", -120, "int", 0, "int", 960, frame)
+    AssertSelfTest(FullscreenBoundsCoverMonitor(frame, monitor),
+        "副屏负坐标：完整覆盖显示器")
+    NumPut("int", 920, frame, 12)
+    AssertSelfTest(!FullscreenBoundsCoverMonitor(frame, monitor),
+        "最大化工作区仍留有任务栏：不是全屏")
+    NumPut("int", 0, "int", 0, "int", 1920, "int", 1080, frame)
+    AssertSelfTest(!FullscreenBoundsCoverMonitor(frame, monitor),
+        "其他显示器的窗口不覆盖当前显示器")
+
+    savedPath := ConfigPath
+    savedStamp := LoadedConfigStamp
+    savedSetting := SuppressPanelInFullscreen
+    testPath := A_Temp "\PopDrop-fullscreen-self-test-"
+        . DllCall("kernel32\GetCurrentProcessId", "uint") "-" A_TickCount ".ini"
+    try {
+        FileAppend("; <PopDrop:area 1>`r`n[General]`r`nConfigVersion="
+            . CONFIG_VERSION "`r`nUnknown=keep`r`n"
+            . "; <PopDrop:area 2>`r`n; <PopDrop:area 3>`r`n"
+            . "; <PopDrop:area 4>`r`n; <PopDrop:area 5>`r`n"
+            . "; <PopDrop:area 6>`r`n", testPath, "UTF-16")
+        ConfigPath := testPath
+        LoadedConfigStamp := GetConfigFileStamp()
+        SuppressPanelInFullscreen := ReadSuppressPanelInFullscreen(testPath)
+        AssertSelfTest(!SuppressPanelInFullscreen,
+            "旧配置缺少全屏设置时默认关闭")
+        draft := LoadSettingsIntoDraft()
+        baseline := SettingsGeneralEntries(draft)
+        draft.General.SuppressPanelInFullscreen := true
+        delta := SettingsChangedEntries(baseline, SettingsGeneralEntries(draft))
+        AssertSelfTest(delta.Count = 1 && delta.Has("SuppressPanelInFullscreen"),
+            "只修改全屏设置产生一个普通标量差异")
+        c := {BaselineGeneral: baseline}
+        SettingsCommitTransaction(WriteSettingsGeneralChanges.Bind(delta),
+            ApplySettingsScalarChanges.Bind(c, delta),
+            ApplySettingsScalarChanges.Bind(c, delta))
+        AssertSelfTest(SuppressPanelInFullscreen
+            && ReadSuppressPanelInFullscreen(testPath)
+            && LoadSettingsIntoDraft().General.SuppressPanelInFullscreen,
+            "启用后立即应用且可从磁盘重新读取")
+        AssertSelfTest(IniRead(testPath, "General", "Unknown") = "keep",
+            "全屏设置保存不覆盖其他配置")
+        c.BaselineGeneral := SettingsGeneralEntries(draft)
+        draft.General.SuppressPanelInFullscreen := false
+        delta := SettingsChangedEntries(c.BaselineGeneral, SettingsGeneralEntries(draft))
+        SettingsCommitTransaction(WriteSettingsGeneralChanges.Bind(delta),
+            ApplySettingsScalarChanges.Bind(c, delta),
+            ApplySettingsScalarChanges.Bind(c, delta))
+        AssertSelfTest(!SuppressPanelInFullscreen
+            && !ReadSuppressPanelInFullscreen(testPath), "关闭后立即恢复且持久化")
+        IniWrite("invalid", testPath, "General", "SuppressPanelInFullscreen")
+        AssertSelfTest(!ReadSuppressPanelInFullscreen(testPath),
+            "未知配置值按关闭处理，不意外屏蔽快捷键")
+    } finally {
+        ConfigPath := savedPath
+        LoadedConfigStamp := savedStamp
+        SuppressPanelInFullscreen := savedSetting
+        try FileDelete(testPath)
+        try FileDelete(testPath ".bak")
+    }
+    FileAppend("Ticket 07：全屏快捷键逻辑与设置往返 PASS（通过）`n", "*", "UTF-8")
 }
 
 RunCacheMaintenanceSelfTests() {
