@@ -1,4 +1,12 @@
-﻿# PopDrop v2.2.0 交付说明
+﻿# PopDrop v2.2.1 交付说明
+
+第一期 Ticket 09 实现窗口内自适应预览、左右侧模式并存、大小设置和无衬线文字预览。R05 用户确认 `/Validate`、`--self-test-preview`、`--self-test` 均 exit 0，人工验收通过（[Ticket 09](.scratch/popdrop-i1/issues/09-file-preview-in-window.md)）。
+
+- R06 同步应用版本 2.2.1、编译资源 2.2.1.0、Transfer Helper 版本与 HTTP User-Agent；配置版本 31、Transfer IPC 2、Preview IPC 6 不变。
+- 继续接受 2.2.0 及此前协议兼容的 Transfer Helper；正式交付须重建 x64/x86 Helpers，再编译主程序。
+- 文字 Renderer 缓存规格为 6，其他为 4，无需清空缓存。R06 重建与版本复验尚待 Windows 执行。
+
+## v2.2.0 交付记录
 
 v2.2.0 包含第一期 Ticket 08 缓存生命周期治理，配置版本保持 31：
 

@@ -1,7 +1,7 @@
 # PopDrop 构建与验证
 
 PopDrop 主程序使用 AutoHotkey v2；外部内容投放和文件预览 helper 使用 Windows C++。
-当前源码版本为 v2.2.0，配置版本为 31。
+当前源码版本为 v2.2.1，配置版本为 31。
 
 ## 环境
 
@@ -61,6 +61,33 @@ foreach ($argsList in @(
 Helper 协议已升为 6，必须先重新编译 x64/x86 Helper，随后用源码模式启动验证。
 真实面板响应、原生 Helper 并发和实际历史缓存处理仍需 Windows 人工验收。
 自测失败时保留完整错误输出，不将未执行项目判为通过。
+
+## 文件预览专项验证（Ticket 09）
+
+退出旧 PopDrop，在 repository 根目录重新构建 Helper 后执行：
+
+```powershell
+Set-Location -LiteralPath 'D:\_P\26\PopDrop-dev\dev'
+$ahk = 'C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe'
+if (-not (Test-Path -LiteralPath $ahk)) { $ahk = (Get-Command AutoHotkey64.exe -ErrorAction Stop).Source }
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\native\build.ps1
+if ($LASTEXITCODE -ne 0) { throw '原生构建不通过，停止测试' }
+foreach ($argsList in @(
+    @('/ErrorStdOut', '/Validate', '.\PopDrop.ahk'),
+    @('/ErrorStdOut', '.\PopDrop.ahk', '--self-test-preview'),
+    @('/ErrorStdOut', '.\PopDrop.ahk', '--self-test')
+)) {
+    & $ahk @argsList | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "不通过：$($argsList -join ' ')" }
+    Write-Host "通过：$($argsList -join ' ')"
+}
+```
+
+专项覆盖窗口内避让、双侧布局、DPI 和屏幕边界、配置往返及真实 GUI 对象保持；
+全量自测还覆盖 Transfer Helper 版本兼容。R05 功能验收通过，R06 版本同步后需重新构建
+x64/x86 Helpers 并复验。配置版本 31、Transfer IPC 2、Preview IPC 6 保持不变；
+文字 Renderer 缓存规格为 6，其他为 4。无需清空缓存。
+详见 [Ticket 09](.scratch/popdrop-i1/issues/09-file-preview-in-window.md)。
 
 ## 构建外部投放 helper
 

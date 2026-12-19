@@ -644,9 +644,10 @@ CreateTransferId(prefix) {
 
 IsCompatibleTransferHelperVersion(helperVersion) {
     global APP_VERSION
-    ; v2.2.0 keeps the transfer protocol unchanged. Accept prior
+    ; v2.2.1 keeps the transfer protocol unchanged. Accept prior
     ; protocol-compatible release helpers.
-    return helperVersion = APP_VERSION || helperVersion = "2.1.9"
+    return helperVersion = APP_VERSION || helperVersion = "2.2.0"
+        || helperVersion = "2.1.9"
         || helperVersion = "2.1.8"
         || helperVersion = "2.1.7"
         || helperVersion = "2.1.6"

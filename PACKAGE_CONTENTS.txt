@@ -1,4 +1,4 @@
-PopDrop v1.0.0 — 稳定版发布包
+PopDrop v2.2.1 — 发布包内容清单
 
 Compiled release (for end users):
 

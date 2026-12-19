@@ -32,6 +32,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "TextPreviewLayout.h"
+
 #ifndef FILE_ATTRIBUTE_RECALL_ON_OPEN
 #define FILE_ATTRIBUTE_RECALL_ON_OPEN 0x00040000
 #endif
@@ -72,6 +74,8 @@ constexpr uint32_t kStatusPasswordProtected = 6;
 constexpr uint32_t kStatusInaccessible = 7;
 constexpr uint32_t kStatusCorruptOrUnsupported = 8;
 constexpr uint32_t kPreviewSpecVersion = 4;
+// Only text-like renderers changed; leave image/PDF cache identity intact.
+constexpr uint32_t kTextPreviewSpecVersion = 6;
 constexpr uint64_t kTextReadBudget = 512ull * 1024;
 constexpr size_t kTextLineLimit = 180;
 constexpr size_t kTextLineCharacterLimit = 4096;
@@ -465,10 +469,12 @@ std::wstring CacheKey(const Request& request,
     const uint64_t write = (static_cast<uint64_t>(
         identity.writeTime.dwHighDateTime) << 32)
         | identity.writeTime.dwLowDateTime;
+    const uint32_t specVersion = IsTextDocument(path) || IsDocxDocument(path)
+        ? kTextPreviewSpecVersion : kPreviewSpecVersion;
     material += L"|" + std::to_wstring(identity.size)
         + L"|" + std::to_wstring(write)
         + L"|" + RendererId(path)
-        + L"|" + std::to_wstring(kPreviewSpecVersion)
+        + L"|" + std::to_wstring(specVersion)
         + L"|" + std::to_wstring(request.cacheTargetEdge)
         + L"|" + std::to_wstring(request.dpi)
         + L"|" + std::to_wstring(request.themeVersion);
@@ -1349,52 +1355,63 @@ bool RenderTextDocument(const Request& request, Image& image,
     HBRUSH paper = CreateSolidBrush(RGB(250, 250, 248));
     FillRect(dc, &page, paper);
     DeleteObject(paper);
-    RECT header{0, 0, static_cast<LONG>(width), 42};
-    HBRUSH headerBrush = CreateSolidBrush(RGB(238, 240, 244));
-    FillRect(dc, &header, headerBrush);
-    DeleteObject(headerBrush);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(42, 46, 54));
-    const int baseSize = std::clamp<int>(
-        MulDiv(14, request.dpi, 96), 13, 28);
-    const wchar_t* face = (IsMarkdownDocument(request.path)
-        || IsDelimitedDocument(request.path)) ? L"Segoe UI" : L"Consolas";
+    const int baseSize = popdrop::preview::TextPreviewBodySize(
+        width, height, request.dpi);
+    const int horizontalPadding = std::clamp(baseSize / 2, 10, 24);
+    const int verticalPadding = std::max(6, baseSize / 4);
+    const int lineSpacing = std::max(7, baseSize / 5);
+    // Use a CJK sans-serif face explicitly. Consolas/Segoe UI alone rely
+    // on font linking for Han glyphs, which can select a serif face.
+    const wchar_t* face = L"Microsoft YaHei UI";
     HFONT bodyFont = CreateFontW(-baseSize, 0, 0, 0, FW_NORMAL,
         FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
         CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, face);
-    HFONT titleFont = CreateFontW(-std::clamp(baseSize + 2, 15, 30),
+        DEFAULT_PITCH | FF_SWISS, face);
+    HFONT titleFont = CreateFontW(-(baseSize + 2),
         0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    HFONT headingFont = CreateFontW(-std::clamp(baseSize + 4, 17, 34),
+        DEFAULT_PITCH | FF_SWISS, face);
+    HFONT headingFont = CreateFontW(-(baseSize + 4),
         0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+        DEFAULT_PITCH | FF_SWISS, face);
     HFONT boldFont = CreateFontW(-baseSize, 0, 0, 0, FW_SEMIBOLD,
         FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
         CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+        DEFAULT_PITCH | FF_SWISS, face);
     HFONT italicFont = CreateFontW(-baseSize, 0, 0, 0, FW_NORMAL,
         TRUE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
         CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+        DEFAULT_PITCH | FF_SWISS, face);
     HFONT codeFont = CreateFontW(-baseSize, 0, 0, 0, FW_NORMAL,
         FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
         CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        FIXED_PITCH | FF_MODERN, L"Consolas");
+        DEFAULT_PITCH | FF_SWISS, face);
     HGDIOBJ oldFont = SelectObject(dc, titleFont);
     const std::wstring title = suppliedTitle ? *suppliedTitle
         : std::filesystem::path(request.path).filename().wstring();
-    RECT titleRect{18, 9, static_cast<LONG>(width) - 18, 36};
+    TEXTMETRICW titleMetrics{};
+    GetTextMetricsW(dc, &titleMetrics);
+    const int titleHeight = std::max(baseSize + 2,
+        static_cast<int>(titleMetrics.tmHeight + titleMetrics.tmExternalLeading));
+    const int headerHeight = std::max(42, titleHeight + 2 * verticalPadding);
+    RECT header{0, 0, static_cast<LONG>(width), headerHeight};
+    HBRUSH headerBrush = CreateSolidBrush(RGB(238, 240, 244));
+    FillRect(dc, &header, headerBrush);
+    DeleteObject(headerBrush);
+    RECT titleRect{horizontalPadding, 0,
+        static_cast<LONG>(width) - horizontalPadding, headerHeight};
     DrawTextW(dc, title.c_str(), static_cast<int>(title.size()), &titleRect,
         DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX | DT_VCENTER);
     SelectObject(dc, bodyFont);
-    int y = 54;
-    const int lineHeight = baseSize + 7;
-    const int contentRight = static_cast<int>(width) - 18;
+    int y = headerHeight + verticalPadding;
+    const int lineHeight = baseSize + lineSpacing;
+    const int contentRight = static_cast<int>(width) - horizontalPadding;
+    const int contentBottom = static_cast<int>(height) - verticalPadding;
     for (const std::wstring& sourceLine : lines) {
-        if (y + lineHeight > static_cast<int>(height) - 12)
+        if (y + lineHeight > contentBottom)
             break;
         std::wstring line = sourceLine;
         HFONT lineFont = bodyFont;
@@ -1415,14 +1432,14 @@ bool RenderTextDocument(const Request& request, Image& image,
             continue;
         }
         const std::vector<std::wstring> visualLines =
-            WrapVisualLines(dc, line, contentRight - 18, 3);
+            WrapVisualLines(dc, line, contentRight - horizontalPadding, 3);
         bool exhausted = false;
         for (const std::wstring& visual : visualLines) {
-            if (y + fontLineHeight > static_cast<int>(height) - 12) {
+            if (y + fontLineHeight > contentBottom) {
                 exhausted = true;
                 break;
             }
-            RECT lineRect{18, y, contentRight, y + fontLineHeight};
+            RECT lineRect{horizontalPadding, y, contentRight, y + fontLineHeight};
             DrawTextW(dc, visual.c_str(), static_cast<int>(visual.size()),
                 &lineRect, DT_LEFT | DT_TOP | DT_SINGLELINE
                     | DT_END_ELLIPSIS | DT_NOPREFIX);

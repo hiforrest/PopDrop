@@ -40,6 +40,7 @@
 
 既有独立组件 `ConfigDocument.ahk`、`FileManager.ahk`、`SettingsGui.ahk`、
 `ExternalDrop.ahk`、`Preview.ahk` 和 `QuickPreview.ahk` 保持原位。
+Ticket 09 的窗口内与左右侧布局、像素帧呈现及专项自测仍由 `Preview.ahk` 负责；文件读取与语义页生成仍由原生 Preview Helper 负责。见 [技术说明](DOCUMENT_PREVIEW_TECHNICAL.md)。
 
 ## 修改约定
 

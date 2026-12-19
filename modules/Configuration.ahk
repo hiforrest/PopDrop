@@ -551,7 +551,9 @@ EnsurePreviewConfigDefaults(doc) {
     ], 1)
     defaults := [
         {Key: "Enabled", Value: ConfigDefaultValue("Preview", "Enabled", "1")},
-        {Key: "Side", Value: ConfigDefaultValue("Preview", "Side", "Auto")},
+        {Key: "Side", Value: ConfigDefaultValue("Preview", "Side", "Inside")},
+        {Key: "Width", Value: ConfigDefaultValue("Preview", "Width", "400")},
+        {Key: "SizePercent", Value: ConfigDefaultValue("Preview", "SizePercent", "50")},
         {Key: "HoverDelayMs", Value: ConfigDefaultValue("Preview", "HoverDelayMs", "350")},
         {Key: "SwitchDelayMs", Value: ConfigDefaultValue("Preview", "SwitchDelayMs", "120")},
         {Key: "LeaveGraceMs", Value: ConfigDefaultValue("Preview", "LeaveGraceMs", "140")},
@@ -559,7 +561,6 @@ EnsurePreviewConfigDefaults(doc) {
         {Key: "BackgroundColor", Value: ConfigDefaultValue("Preview", "BackgroundColor", "#000000")},
         {Key: "BackgroundOpacity", Value: ConfigDefaultValue("Preview", "BackgroundOpacity", "255")},
         {Key: "KeyboardDelayMs", Value: ConfigDefaultValue("Preview", "KeyboardDelayMs", "250")},
-        {Key: "Width", Value: ConfigDefaultValue("Preview", "Width", "400")},
         {Key: "CacheEnabled", Value: ConfigDefaultValue("Preview", "CacheEnabled", "1")},
         {Key: "CacheStartAfterHiddenSeconds", Value: ConfigDefaultValue("Preview", "CacheStartAfterHiddenSeconds", "10")},
         {Key: "CacheMaxMB", Value: ConfigDefaultValue("Preview", "CacheMaxMB", "256")},

@@ -63,3 +63,15 @@ PDF/DOCX Shell 处理器、Seer 或 QuickLook，因此没有声称下列实机�
   设置页契约检查打开即抑制预览、关闭后恢复及覆盖坐标拒绝。
 - 包内原有 x86/x64 `PopDropPreview.exe` 按用户要求原样保留；验证本轮 PDF 与
   Markdown 修复前，必须在 Windows 上运行 `native\build.ps1` 生成新 Helper。
+
+## 2026-12-19 第一期 Ticket 09 验收补记（R06）
+
+本节补记 v2.2.0 下 R05 实际验收，不改变上述 0.10.0 历史记录。
+用户确认 R04 原生 Helper 构建通过；R05 `/Validate`、`--self-test-preview`、
+`--self-test` 均 exit 0。专项日志为 PASS，全量日志最终为
+`PopDrop v2.2.0 self-test: PASS`（含 Ticket 06、07、08）。
+人工确认无衬线字体、窗口内自适应、左右侧模式、三种模式切换与持久化、
+屏幕边缘收窄或隐藏均通过。R05 修复了侧边布局覆盖全局 GUI 对象的缺陷。
+详见 [Ticket 09](../.scratch/popdrop-i1/issues/09-file-preview-in-window.md)。
+
+R06 版本同步至 v2.2.1，原生 Helper 重建与版本复验尚未执行。

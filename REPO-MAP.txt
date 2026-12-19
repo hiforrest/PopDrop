@@ -8,6 +8,7 @@
 .scratch\popdrop-i1\issues\06-pinned-items-manual-line-breaks.md
 .scratch\popdrop-i1\issues\07-suppress-panel-in-fullscreen.md
 .scratch\popdrop-i1\issues\08-cache-lifecycle-management.md
+.scratch\popdrop-i1\issues\09-file-preview-in-window.md
 .scratch\popdrop-i1\README.md
 .workbuddy-ai\memory\2026-12-15.md
 .workbuddy-ai\memory\2026-12-16.md
@@ -53,6 +54,7 @@ docs\adr\0001-decouple-internal-reorder-view-and-persistence.md
 docs\adr\0002-decouple-cross-group-drop-feedback-and-file-operation.md
 docs\adr\0003-scope-settings-commit-and-runtime-application.md
 docs\adr\0004-pinned-layout-break-boundaries.md
+docs\adr\0005-decouple-preview-layout-and-pixel-generation.md
 DROP_DIAGNOSTIC_README.txt
 ExternalDrop.ahk
 FileManager.ahk
@@ -93,6 +95,7 @@ native\build.ps1
 native\install-pdfium.ps1
 native\pdfium-component.ini
 native\PopDropPreview\PopDropPreview.cpp
+native\PopDropPreview\TextPreviewLayout.h
 native\PopDropTransfer\PopDropTransfer.cpp
 native\README.md
 native\third_party\pdfium\LICENSE

@@ -301,7 +301,7 @@ LoadSettingsIntoDraft() {
     global TransferUrlFallbackEnabled, TransferAllowHttp
     global TransferMaxConcurrent, TransferShowNotifications
     global FileManagerProvider, FileManagerExecutable
-    global PreviewEnabled, PreviewSide, PreviewCacheEnabled
+    global PreviewEnabled, PreviewSizePercent, PreviewMode, PreviewCacheEnabled
     global PreviewDocumentEnabled, PreviewPdfEnabled
     global PreviewShowFileInfo
     global ContentUpdateMode
@@ -372,7 +372,8 @@ LoadSettingsIntoDraft() {
                 FileManagerProvider),
             FileManagerExecutable: FileManagerExecutable,
             PreviewEnabled: PreviewEnabled,
-            PreviewSide: PreviewSide,
+            PreviewSizePercent: PreviewSizePercent,
+            PreviewMode: PreviewMode,
             PreviewCacheEnabled: PreviewCacheEnabled,
             PreviewDocumentEnabled: PreviewDocumentEnabled,
             PreviewPdfEnabled: PreviewPdfEnabled,
@@ -1618,9 +1619,12 @@ BuildDisplaySettingsPage(c, tabs) {
     c.PreviewDocumentEnabled := g.AddCheckBox("x320 yp", "文档预览")
     c.PreviewPdfEnabled := g.AddCheckBox("x420 yp", "PDF 预览")
     c.PreviewShowFileInfo := g.AddCheckBox("x755 y493", "显示文件名、大小和修改时间")
-    g.AddText("x535 y473 w76", "预览位置：")
-    c.PreviewSide := AddUiDropDownList(g, "x615 y469 w120",
-        ["自动", "右侧", "左侧"])
+    g.AddText("x535 y473 w76", "预览模式：")
+    c.PreviewMode := AddUiDropDownList(g, "x615 y469 w130",
+        ["窗口内（自适应）", "窗口左侧", "窗口右侧"])
+    g.AddText("x535 y496 w90", "预览区大小：")
+    c.PreviewSizePercent := AddUiEdit(g, "x625 y492 w50 Number")
+    g.AddText("x680 y496 w68 c666666", "%（20–100）")
     c.PreviewCacheEnabled := g.AddCheckBox("x755 y470",
         "使用静态快照缓存")
     ; Keep the secondary preview integrations clear of the file-info option.
@@ -1645,7 +1649,8 @@ BuildDisplaySettingsPage(c, tabs) {
     c.ManageNoiseRules.OnEvent("Click", OpenNoiseFilterManager.Bind(c))
     c.ViewHiddenNoise.OnEvent("Click", OpenHiddenNoiseItems.Bind(c))
     c.PreviewEnabled.OnEvent("Click", DisplayControlChanged.Bind(c))
-    c.PreviewSide.OnEvent("Change", DisplayControlChanged.Bind(c))
+    c.PreviewMode.OnEvent("Change", DisplayControlChanged.Bind(c))
+    c.PreviewSizePercent.OnEvent("Change", DisplayControlChanged.Bind(c))
     c.PreviewCacheEnabled.OnEvent("Click", DisplayControlChanged.Bind(c))
     c.PreviewDocumentEnabled.OnEvent("Click", DisplayControlChanged.Bind(c))
     c.PreviewPdfEnabled.OnEvent(
@@ -1993,9 +1998,9 @@ LoadDisplayControls(c) {
         c.RecentCount.Enabled := !!d.ShowRecentSidebar
         c.NoiseFilterEnabled.Value := d.NoiseFilter.Enabled
         c.PreviewEnabled.Value := d.PreviewEnabled
-        sideIndex := StrLower(d.PreviewSide) = "right" ? 2
-            : StrLower(d.PreviewSide) = "left" ? 3 : 1
-        c.PreviewSide.Choose(sideIndex)
+        c.PreviewMode.Choose(d.PreviewMode = "Left" ? 2 : d.PreviewMode = "Right" ? 3 : 1)
+        c.PreviewSizePercent.Value := d.PreviewSizePercent
+        c.PreviewSizePercent.Enabled := d.PreviewMode = "Inside"
         c.PreviewCacheEnabled.Value := d.PreviewCacheEnabled
         c.PreviewDocumentEnabled.Value := d.PreviewDocumentEnabled
         c.PreviewPdfEnabled.Value := d.PreviewPdfEnabled
@@ -2064,7 +2069,9 @@ DisplayControlChanged(c, *) {
     c.RecentCount.Enabled := d.ShowRecentSidebar
     d.NoiseFilter.Enabled := !!c.NoiseFilterEnabled.Value
     d.PreviewEnabled := !!c.PreviewEnabled.Value
-    d.PreviewSide := ["Auto", "Right", "Left"][Max(1, c.PreviewSide.Value)]
+    d.PreviewMode := ["Inside", "Left", "Right"][Max(1, c.PreviewMode.Value)]
+    d.PreviewSizePercent := Trim(c.PreviewSizePercent.Value)
+    c.PreviewSizePercent.Enabled := d.PreviewMode = "Inside"
     d.PreviewCacheEnabled := !!c.PreviewCacheEnabled.Value
     d.PreviewDocumentEnabled := !!c.PreviewDocumentEnabled.Value
     d.PreviewPdfEnabled := !!c.PreviewPdfEnabled.Value
@@ -3870,7 +3877,8 @@ SettingsGeneralEntries(draft) {
         "FileManagerProvider", {Section: "FileManager", Key: "Provider", Value: ParseFileManagerProvider(g.FileManagerProvider)},
         "FileManagerExecutable", {Section: "FileManager", Key: "Executable", Value: g.FileManagerExecutable},
         "PreviewEnabled", {Section: "Preview", Key: "Enabled", Value: g.PreviewEnabled ? "1" : "0"},
-        "PreviewSide", {Section: "Preview", Key: "Side", Value: g.PreviewSide},
+        "PreviewSizePercent", {Section: "Preview", Key: "SizePercent", Value: g.PreviewSizePercent},
+        "PreviewMode", {Section: "Preview", Key: "Side", Value: g.PreviewMode},
         "PreviewCacheEnabled", {Section: "Preview", Key: "CacheEnabled", Value: g.PreviewCacheEnabled ? "1" : "0"},
         "PreviewDocumentEnabled", {Section: "Preview", Key: "DocumentEnabled", Value: g.PreviewDocumentEnabled ? "1" : "0"},
         "PreviewPdfEnabled", {Section: "Preview", Key: "PdfEnabled", Value: g.PreviewPdfEnabled ? "1" : "0"},
@@ -4156,6 +4164,10 @@ ValidateSettingsDraft(c) {
         errors.Push("文本块宽度必须是 140–640 的整数。")
     if !IsIntegerText(d.General.TextBlockCardHeight, 48, 320)
         errors.Push("文本块高度必须是 48–320 的整数。")
+    if !ValueInArray(d.General.PreviewMode, ["Inside", "Left", "Right"])
+        errors.Push("预览模式无效。")
+    if !IsIntegerText(d.General.PreviewSizePercent, 20, 100)
+        errors.Push("预览区大小必须是 20–100 的整数百分比。")
     if !ValueInArray(d.General.QuickPreviewProvider,
         ["Off", "Seer", "QuickLook"])
         errors.Push("空格键快速预览提供程序无效。")

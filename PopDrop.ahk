@@ -8,7 +8,7 @@
 ;@Ahk2Exe-AddResource assets\pin.ico, 557
 ;@Ahk2Exe-AddResource assets\empty-folder.ico, 558
 ;@Ahk2Exe-AddResource assets\unknown-file.ico, 559
-;@Ahk2Exe-SetVersion 2.2.0.0
+;@Ahk2Exe-SetVersion 2.2.1.0
 ;@Ahk2Exe-SetName PopDrop
 
 ; Worker processes must be routed before any GUI, hotkey, tray or COM setup.
@@ -21,7 +21,7 @@ global SORT_MODIFIED_DESC := "ModifiedDesc"
 global SORT_NAME_ASC := "NameAsc"
 global SORT_SMART := "Smart"
 global SORT_MANUAL := "Manual"
-global APP_VERSION := "2.2.0"
+global APP_VERSION := "2.2.1"
 global CONFIG_VERSION := "31"
 global CONTENT_UPDATE_FAST := "Fast"
 global CONTENT_UPDATE_ACCURACY := "Accuracy"
@@ -108,7 +108,8 @@ isInternalReorderSelfTest := A_Args.Length
 isFileOpenSelfTest := A_Args.Length && A_Args[1] = "--self-test-file-open"
 isPinnedLayoutSelfTest := A_Args.Length && A_Args[1] = "--self-test-pinned-layout"
 isCacheMaintenanceSelfTest := A_Args.Length && A_Args[1] = "--self-test-cache-maintenance"
-isSelfTest := isCacheMaintenanceSelfTest || isMainHotkeySelfTest || isInternalReorderSelfTest || isFileOpenSelfTest
+isPreviewSelfTest := A_Args.Length && A_Args[1] = "--self-test-preview"
+isSelfTest := isPreviewSelfTest || isCacheMaintenanceSelfTest || isMainHotkeySelfTest || isInternalReorderSelfTest || isFileOpenSelfTest
     || isPinnedLayoutSelfTest
     || (A_Args.Length && A_Args[1] = "--self-test")
 
@@ -681,7 +682,15 @@ global MAIN_HOTKEY_WAKE_MESSAGE := 0x8033
 ; Includes above also initialize the preview and other in-memory state
 ; required by the existing self-tests. Exit before config or GUI startup.
 if isSelfTest {
-    if isCacheMaintenanceSelfTest {
+    if isPreviewSelfTest {
+        try {
+            RunPreviewSelfTests()
+            FileAppend("Ticket 09 预览自测：PASS（通过）" Chr(10), "*", "UTF-8")
+        } catch as err {
+            FileAppend("Ticket 09 预览自测：FAIL（不通过）：" err.Message Chr(10), "*", "UTF-8")
+            ExitApp(1)
+        }
+    } else if isCacheMaintenanceSelfTest {
         try RunCacheMaintenanceSelfTests()
         catch as err {
             FileAppend("Ticket 08：FAIL（不通过）：" err.Message "`n", "*", "UTF-8")

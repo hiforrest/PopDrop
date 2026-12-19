@@ -13,7 +13,9 @@ global PREVIEW_PIXEL_OFFSET := 73984
 global PREVIEW_MAX_PIXEL_BYTES := 4194304
 
 global PreviewEnabled := true
-global PreviewSide := "Auto"
+global PreviewSizePercent := 50
+global PreviewMode := "Inside"
+global PreviewWidthDip := 400
 global PreviewHoverDelayMs := 350
 global PreviewSwitchDelayMs := 120
 global PreviewLeaveGraceMs := 140
@@ -21,7 +23,6 @@ global PreviewPreviousHoldMs := 500
 global PreviewBackgroundColor := 0x00000000
 global PreviewBackgroundOpacity := 255
 global PreviewKeyboardDelayMs := 250
-global PreviewWidthDip := 400
 global PreviewCacheEnabled := true
 global PreviewCacheStartAfterHiddenSeconds := 10
 global PreviewCacheMaxMB := 256
@@ -49,7 +50,7 @@ global PreviewSession := {
     State: "Hidden", Path: "", Hwnd: 0, Row: 0,
     Generation: 0, ListInstance: 0, PanelSession: 0,
     RequestId: 0, RequestStarted: 0, VisiblePath: "",
-    Side: "", Suppression: "", CacheCommand: false,
+    Suppression: "", CacheCommand: false,
     DocumentGeneration: false, StatusKind: "", StatusFrame: 0,
     TransportRetryCount: 0
 }
@@ -84,6 +85,7 @@ global PreviewCanvasOldBitmap := 0
 global PreviewCanvasWidth := 0
 global PreviewCanvasHeight := 0
 global PreviewStatusRect := 0
+global PreviewFrame := 0
 
 PreviewDocumentExtensions() {
     static extensions := Map(
@@ -132,11 +134,12 @@ PreviewLooksLikeDocument(path) {
 
 LoadPreviewSettings(settingErrors := 0) {
     global ConfigPath
-    global PreviewEnabled, PreviewSide, PreviewHoverDelayMs
+    global PreviewEnabled, PreviewSizePercent, PreviewMode, PreviewWidthDip
+    global PreviewHoverDelayMs
     global PreviewSwitchDelayMs, PreviewLeaveGraceMs, PreviewPreviousHoldMs
     global PreviewBackgroundColor, PreviewBackgroundOpacity
     global PreviewKeyboardDelayMs
-    global PreviewWidthDip, PreviewCacheEnabled
+    global PreviewCacheEnabled
     global PreviewCacheStartAfterHiddenSeconds, PreviewCacheMaxMB
     global PreviewCacheMaxItems, PreviewCacheItemMaxKB
     global PreviewCacheUnreferencedDays, PreviewDirectImageMaxFileMB
@@ -147,21 +150,20 @@ LoadPreviewSettings(settingErrors := 0) {
     loadedEnabled := PreviewReadBoolean("Enabled", true, settingErrors)
     previousDocumentEnabled := PreviewDocumentEnabled
     previousPdfEnabled := PreviewPdfEnabled
-    previousSide := PreviewSide
+    previousSize := PreviewSizePercent
+    previousMode := PreviewMode
+    previousWidth := PreviewWidthDip
+    previousFileInfo := PreviewShowFileInfo
     previousCacheEnabled := PreviewCacheEnabled
     previousBackgroundColor := PreviewBackgroundColor
     previousBackgroundOpacity := PreviewBackgroundOpacity
-    rawSide := StrLower(Trim(IniRead(ConfigPath, "Preview", "Side",
-        ConfigDefaultValue("Preview", "Side", "Auto"))))
-    if rawSide = "right"
-        PreviewSide := "Right"
-    else if rawSide = "left"
-        PreviewSide := "Left"
-    else {
-        PreviewSide := "Auto"
-        if rawSide != "" && rawSide != "auto" && IsObject(settingErrors)
-            settingErrors.Push("[Preview] Side 无效，已使用 Auto。")
-    }
+    PreviewMode := PreviewReadMode(settingErrors)
+    PreviewWidthDip := PreviewReadInteger(
+        "Width", ConfigDefaultInteger("Preview", "Width", 400),
+        180, 640, settingErrors)
+    PreviewSizePercent := PreviewReadInteger(
+        "SizePercent", ConfigDefaultInteger("Preview", "SizePercent", 50),
+        20, 100, settingErrors)
     PreviewHoverDelayMs := PreviewReadInteger(
         "HoverDelayMs", ConfigDefaultInteger("Preview", "HoverDelayMs", 350),
         50, 2000, settingErrors)
@@ -186,9 +188,6 @@ LoadPreviewSettings(settingErrors := 0) {
     PreviewKeyboardDelayMs := PreviewReadInteger(
         "KeyboardDelayMs", ConfigDefaultInteger("Preview", "KeyboardDelayMs", 250),
         50, 2000, settingErrors)
-    PreviewWidthDip := PreviewReadInteger(
-        "Width", ConfigDefaultInteger("Preview", "Width", 400),
-        180, 640, settingErrors)
     PreviewCacheEnabled := PreviewReadBoolean(
         "CacheEnabled", ConfigDefaultBoolean("Preview", "CacheEnabled", true),
         settingErrors)
@@ -244,13 +243,29 @@ LoadPreviewSettings(settingErrors := 0) {
     }
     enabledChanged := SetFilePreviewEnabled(loadedEnabled, false)
     if !enabledChanged
-        && (previousSide != PreviewSide
+        && (previousSize != PreviewSizePercent
+            || previousMode != PreviewMode || previousWidth != PreviewWidthDip
+            || previousFileInfo != PreviewShowFileInfo
             || previousCacheEnabled != PreviewCacheEnabled
             || previousBackgroundColor != PreviewBackgroundColor
             || previousBackgroundOpacity != PreviewBackgroundOpacity
             || previousDocumentEnabled != PreviewDocumentEnabled
             || previousPdfEnabled != PreviewPdfEnabled)
         PreviewSettingsChanged()
+}
+
+PreviewReadMode(settingErrors := 0) {
+    global ConfigPath
+    raw := StrLower(Trim(IniRead(ConfigPath, "Preview", "Side", "Inside")))
+    if raw = "left"
+        return "Left"
+    if raw = "right"
+        return "Right"
+    ; Auto was the old default; preserve the accepted in-window default for
+    ; users who never explicitly selected an external side.
+    if raw != "inside" && raw != "auto" && raw != "" && IsObject(settingErrors)
+        settingErrors.Push("[Preview] Side 无效，已使用窗口内。")
+    return "Inside"
 }
 
 PreviewReadBoolean(key, defaultValue, settingErrors := 0) {
@@ -363,7 +378,6 @@ PreviewBeginPanelSession() {
     PreviewSession.TransportRetryCount := 0
     PreviewPanelSession += 1
     PreviewGeneration += 1
-    PreviewSession.Side := ""
     PreviewCacheActive := false
     SetTimer(PreviewBeginCachePass, 0)
     SetTimer(PreviewWriteScheduledCacheStatus, 0)
@@ -754,12 +768,9 @@ PanelMovingOrSizing(wParam, lParam, msg, hwnd) {
 }
 
 PanelExitMoveSize(wParam, lParam, msg, hwnd) {
-    global Panel, PreviewSide, PreviewSession
-    if IsObject(Panel) && hwnd = Panel.Hwnd {
-        if PreviewSide = "Auto"
-            PreviewSession.Side := ""
+    global Panel
+    if IsObject(Panel) && hwnd = Panel.Hwnd
         PreviewRecoverAfterInteraction()
-    }
 }
 
 PreviewHide(reason := "", invalidate := false) {
@@ -908,7 +919,7 @@ PreviewSendRequest(command, path) {
     global PreviewListInstance, PreviewPanelSession
     global PREVIEW_PATH_OFFSET, PREVIEW_PATH_CHARS
     global PREVIEW_CACHE_ROOT_OFFSET, PREVIEW_CACHE_ROOT_CHARS
-    global PreviewWidthDip, Panel, CacheDir
+    global PreviewSizePercent, PreviewMode, PreviewWidthDip, Panel, CacheDir
     global PreviewCacheEnabled, PreviewCacheMaxMB, PreviewCacheMaxItems
     global PreviewCacheItemMaxKB, PreviewCacheUnreferencedDays
     global PreviewDirectImageMaxFileMB, PreviewDirectImageMaxEdge
@@ -939,8 +950,15 @@ PreviewSendRequest(command, path) {
     DllCall("user32\GetWindowRect", "ptr", Panel.Hwnd, "ptr", panelRect.Ptr)
     panelHeight := Max(180,
         NumGet(panelRect, 12, "int") - NumGet(panelRect, 4, "int"))
-    requestedWidth := DllCall("kernel32\MulDiv",
-        "int", PreviewWidthDip, "int", dpi, "int", 96, "int")
+    bounds := PreviewPanelClientBounds()
+    requestedWidth := IsObject(bounds)
+        ? Max(1, Floor(bounds.Width * PreviewSizePercent / 100)) : 400
+    requestedHeight := IsObject(bounds)
+        ? Max(1, Floor(bounds.Height * PreviewSizePercent / 100)) : panelHeight
+    if PreviewMode != "Inside" {
+        requestedWidth := Round(PreviewWidthDip * dpi / 96)
+        requestedHeight := panelHeight
+    }
     cacheEdge := Min(1024, panelHeight)
     access := PreviewBeginMapAccess()
     try {
@@ -969,7 +987,7 @@ PreviewSendRequest(command, path) {
         NumPut("int64", requestId, mapView, 40)
         NumPut("uint", command != 1 ? cacheEdge : Min(1024, requestedWidth),
             mapView, 48)
-        NumPut("uint", command != 1 ? cacheEdge : Min(1024, panelHeight),
+        NumPut("uint", command != 1 ? cacheEdge : Min(1024, requestedHeight),
             mapView, 52)
         NumPut("uint", PreviewDirectImageMaxFileMB, mapView, 56)
         NumPut("uint", PreviewDirectImageMaxEdge, mapView, 60)
@@ -1319,88 +1337,195 @@ PreviewTerminateCacheHelper() {
     PreviewCloseHelperObjects(false)
 }
 
+; Client-coordinate layout, independent of monitor position and content type.
+; Each corner has a horizontal and vertical avoidance option. Prefer the
+; largest usable rectangle, then the opposite corner; keep the previous
+; option within a small score band to prevent oscillation around the center.
+PreviewCalculatePlacement(width, height, cursorX, cursorY, dpi, percent,
+    previous := 0) {
+    margin := Max(2, Round(6 * dpi / 96))
+    gap := Max(1, Round(48 * dpi / 96))
+    quantum := Max(1, Round(16 * dpi / 96))
+    minSize := Max(1, Round(24 * dpi / 96))
+    targetW := Min(Floor(width * percent / 100), width - 2 * margin)
+    targetH := Min(Floor(height * percent / 100), height - 2 * margin)
+    if targetW < minSize || targetH < minSize
+        return 0
+    best := 0
+    stable := 0
+    for right in [false, true] {
+        for bottom in [false, true] {
+            for horizontal in [true, false] {
+                w := targetW, h := targetH
+                if horizontal {
+                    available := right ? width - margin - cursorX - gap
+                        : cursorX - gap - margin
+                    if available < w
+                        w := Floor(available / quantum) * quantum
+                } else {
+                    available := bottom ? height - margin - cursorY - gap
+                        : cursorY - gap - margin
+                    if available < h
+                        h := Floor(available / quantum) * quantum
+                }
+                if w < minSize || h < minSize
+                    continue
+                x := right ? width - margin - w : margin
+                y := bottom ? height - margin - h : margin
+                ; Normalize distances so a wide panel does not overwhelm the
+                ; vertical preference. Distance only breaks near-area ties.
+                distance := Abs((right ? width : 0) - cursorX) / width
+                    + Abs((bottom ? height : 0) - cursorY) / height
+                score := 100 * w * h / (targetW * targetH) + 12 * distance
+                key := (right ? "R" : "L") . (bottom ? "B" : "T")
+                    . (horizontal ? "X" : "Y")
+                candidate := {X: x, Y: y, Width: w, Height: h,
+                    Dpi: dpi, Key: key, Score: score}
+                if !IsObject(best) || score > best.Score
+                    best := candidate
+                if IsObject(previous) && key = previous.Key
+                    stable := candidate
+            }
+        }
+    }
+    if IsObject(stable) && stable.Score >= best.Score - 5
+        return stable
+    return best
+}
+
+PreviewPanelClientBounds() {
+    global Panel
+    if !IsObject(Panel)
+        return 0
+    rect := Buffer(16, 0)
+    origin := Buffer(8, 0)
+    if !DllCall("user32\GetClientRect", "ptr", Panel.Hwnd, "ptr", rect.Ptr)
+        || !DllCall("user32\ClientToScreen", "ptr", Panel.Hwnd, "ptr", origin.Ptr)
+        return 0
+    x := NumGet(origin, 0, "int"), y := NumGet(origin, 4, "int")
+    w := NumGet(rect, 8, "int"), h := NumGet(rect, 12, "int")
+    dpi := DllCall("user32\GetDpiForWindow", "ptr", Panel.Hwnd, "uint")
+    return {X: x, Y: y, Width: w, Height: h, Dpi: dpi ? dpi : 96}
+}
+
+PreviewCalculateSidePlacement(panelRect, work, dpi, mode, widthDip) {
+    if mode != "Left" && mode != "Right"
+        return 0
+    gap := Round(4 * dpi / 96)
+    minWidth := Round(180 * dpi / 96)
+    workRight := work.X + work.Width
+    workBottom := work.Y + work.Height
+    edge := mode = "Left" ? Min(panelRect.X - gap, workRight)
+        : Max(panelRect.X + panelRect.Width + gap, work.X)
+    available := mode = "Left" ? edge - work.X : workRight - edge
+    width := Min(Round(widthDip * dpi / 96), available)
+    height := Min(panelRect.Height, work.Height)
+    if width < minWidth || height <= 0
+        return 0
+    return {X: mode = "Left" ? edge - width : edge,
+        Y: Max(work.Y, Min(panelRect.Y, workBottom - height)),
+        Width: width, Height: height, Dpi: dpi, Key: mode}
+}
+
+PreviewCurrentSidePlacement(work, dpi) {
+    global Panel, PreviewMode, PreviewWidthDip, PreviewFrame
+    rect := Buffer(16, 0)
+    if !DllCall("user32\GetWindowRect", "ptr", Panel.Hwnd, "ptr", rect.Ptr)
+        return 0
+    x := NumGet(rect, 0, "int"), y := NumGet(rect, 4, "int")
+    ; AHK identifiers are case-insensitive: never assign a rectangle to Panel.
+    panelRect := {X: x, Y: y, Width: NumGet(rect, 8, "int") - x,
+        Height: NumGet(rect, 12, "int") - y}
+    r := PreviewCalculateSidePlacement(panelRect, work, dpi, PreviewMode, PreviewWidthDip)
+    if !IsObject(r)
+        return 0
+    ; Keep the original compact external image height (documents and
+    ; generating cards use the available panel height).
+    frame := PreviewFrame
+    if IsObject(frame) {
+        if frame.Kind = "status" && frame.StatusKind = "fallback"
+            r.Height := Min(r.Height, Round(360 * dpi / 96))
+        else if frame.Kind = "pixels" && frame.SourceKind < 4 {
+            padding := PreviewCanvasPadding(r.Width, r.Height, dpi)
+            infoHeight := PreviewFileInfoHeight(r.Height, dpi)
+            fit := PreviewFitPixels(frame.Width, frame.Height,
+                Max(1, r.Width - 2 * padding),
+                Max(1, r.Height - 2 * padding - infoHeight),
+                frame.SourceKind = 2 ? 1000.0 : 1.0)
+            r.Height := Min(r.Height, fit.Height + 2 * padding + infoHeight)
+        }
+    }
+    r.Y := Max(work.Y, Min(panelRect.Y, work.Y + work.Height - r.Height))
+    return r
+}
+
+PreviewCurrentPlacement() {
+    global PreviewSizePercent, PreviewStatusRect, Panel, PreviewMode
+    bounds := PreviewPanelClientBounds()
+    if !IsObject(bounds)
+        return 0
+    ; If the panel is partly offscreen, use only its visible client area.
+    monitor := DllCall("user32\MonitorFromWindow", "ptr", Panel.Hwnd,
+        "uint", 2, "ptr")
+    info := Buffer(40, 0)
+    NumPut("uint", 40, info, 0)
+    if DllCall("user32\GetMonitorInfoW", "ptr", monitor, "ptr", info.Ptr) {
+        if PreviewMode != "Inside" {
+            workX := NumGet(info, 20, "int"), workY := NumGet(info, 24, "int")
+            work := {X: workX, Y: workY,
+                Width: NumGet(info, 28, "int") - workX,
+                Height: NumGet(info, 32, "int") - workY}
+            return PreviewCurrentSidePlacement(work, bounds.Dpi)
+        }
+        right := Min(bounds.X + bounds.Width, NumGet(info, 28, "int"))
+        bottom := Min(bounds.Y + bounds.Height, NumGet(info, 32, "int"))
+        bounds.X := Max(bounds.X, NumGet(info, 20, "int"))
+        bounds.Y := Max(bounds.Y, NumGet(info, 24, "int"))
+        bounds.Width := right - bounds.X
+        bounds.Height := bottom - bounds.Y
+    }
+    if PreviewMode != "Inside" || bounds.Width <= 0 || bounds.Height <= 0
+        return 0
+    point := Buffer(8, 0)
+    if !DllCall("user32\GetCursorPos", "ptr", point.Ptr)
+        return 0
+    ; Keyboard-triggered previews also avoid the cursor. Clamp an outside
+    ; cursor to the nearest edge instead of positioning outside the panel.
+    x := Max(0, Min(bounds.Width, NumGet(point, 0, "int") - bounds.X))
+    y := Max(0, Min(bounds.Height, NumGet(point, 4, "int") - bounds.Y))
+    signature := bounds.X "|" bounds.Y "|" bounds.Width "|" bounds.Height
+        . "|" bounds.Dpi "|" x "|" y "|" PreviewSizePercent
+    if IsObject(PreviewStatusRect) && HasProp(PreviewStatusRect, "Input")
+        && PreviewStatusRect.Input = signature
+        return PreviewStatusRect
+    r := PreviewCalculatePlacement(bounds.Width, bounds.Height,
+        x, y, bounds.Dpi, PreviewSizePercent, PreviewStatusRect)
+    if IsObject(r) {
+        r.X += bounds.X
+        r.Y += bounds.Y
+        r.Input := signature
+    }
+    return r
+}
+
 PreviewPresentStatusCard(line1, line2 := "", animated := false,
     internalOnly := false) {
-    global Panel, PreviewSide, PreviewSession, PreviewWidthDip
-    global PreviewWindow, PreviewStatusRect
-    placement := PreviewStatusRect
-    if !internalOnly || !IsObject(placement) {
-        panelRect := Buffer(16, 0)
-        if !DllCall("user32\GetWindowRect", "ptr", Panel.Hwnd,
-            "ptr", panelRect.Ptr)
-            return false
-        panelLeft := NumGet(panelRect, 0, "int")
-        panelTop := NumGet(panelRect, 4, "int")
-        panelRight := NumGet(panelRect, 8, "int")
-        panelBottom := NumGet(panelRect, 12, "int")
-        monitor := DllCall("user32\MonitorFromWindow", "ptr", Panel.Hwnd,
-            "uint", 2, "ptr")
-        info := Buffer(40, 0)
-        NumPut("uint", 40, info, 0)
-        if !DllCall("user32\GetMonitorInfoW", "ptr", monitor,
-            "ptr", info.Ptr)
-            return false
-        workLeft := NumGet(info, 20, "int")
-        workTop := NumGet(info, 24, "int")
-        workRight := NumGet(info, 28, "int")
-        workBottom := NumGet(info, 32, "int")
-        dpi := DllCall("user32\GetDpiForWindow",
-            "ptr", Panel.Hwnd, "uint")
-        if !dpi
-            dpi := 96
-        gap := DllCall("kernel32\MulDiv",
-            "int", 4, "int", dpi, "int", 96, "int")
-        minWidth := DllCall("kernel32\MulDiv",
-            "int", 180, "int", dpi, "int", 96, "int")
-        targetWidth := DllCall("kernel32\MulDiv",
-            "int", PreviewWidthDip, "int", dpi, "int", 96, "int")
-        rightAvailable := workRight - panelRight - gap
-        leftAvailable := panelLeft - workLeft - gap
-        side := PreviewSession.Side
-        if side = "" {
-            if PreviewSide = "Right"
-                side := "Right"
-            else if PreviewSide = "Left"
-                side := "Left"
-            ; Auto follows the file list's left edge first, minimizing eye travel.
-            else if leftAvailable >= minWidth
-                side := "Left"
-            else if rightAvailable >= minWidth
-                side := "Right"
-            else
-                return false
-            PreviewSession.Side := side
-        }
-        width := Min(targetWidth,
-            side = "Right" ? rightAvailable : leftAvailable)
-        if width < minWidth
-            return false
-        height := PreviewSession.StatusKind = "fallback"
-            ? Min(panelBottom - panelTop,
-                DllCall("kernel32\MulDiv", "int", 360, "int", dpi, "int", 96))
-            : Min(panelBottom - panelTop, workBottom - workTop)
-        x := side = "Right" ? panelRight + gap
-            : panelLeft - gap - width
-        y := Max(workTop, Min(panelTop, workBottom - height))
-        placement := {X: x, Y: y, Width: width, Height: height, Dpi: dpi}
-        PreviewStatusRect := placement
-    }
-    if !PreviewBuildStatusCanvas(
-        placement.Width, placement.Height, placement.Dpi,
-        line1, line2, animated)
+    global PreviewSession, PreviewFrame
+    if internalOnly && (!IsObject(PreviewFrame) || PreviewFrame.Kind != "status"
+        || !PreviewFrame.Animated)
         return false
-    PreviewEnsureWindow()
-    if !internalOnly {
-        zorder := PreviewIsTopmostMode() ? -1 : -2
-        DllCall("user32\SetWindowPos", "ptr", PreviewWindow.Hwnd,
-            "ptr", zorder, "int", placement.X, "int", placement.Y,
-            "int", placement.Width, "int", placement.Height,
-            "uint", 0x0010 | 0x0040)
+    generation := PreviewSession.Generation
+    frame := {Kind: "status", Line1: line1, Line2: line2,
+        Animated: animated, StatusKind: PreviewSession.StatusKind,
+        StatusFrame: PreviewSession.StatusFrame, Icon: 0}
+    if frame.StatusKind = "fallback"
+        frame.Icon := LoadHighResolutionShellLookupIcon(
+            PreviewSession.Path, 0, false, true, 128)
+    if generation != PreviewSession.Generation {
+        PreviewReleaseFrame(frame)
+        return false
     }
-    DllCall("user32\InvalidateRect", "ptr", PreviewWindow.Hwnd,
-        "ptr", 0, "int", 0)
-    DllCall("user32\UpdateWindow", "ptr", PreviewWindow.Hwnd)
-    return true
+    return PreviewShowFrame(frame)
 }
 
 PreviewPresentFallbackCard(path) {
@@ -1424,44 +1549,45 @@ PreviewFormatFileDetails(path) {
     return sizeText "    " modified
 }
 
-PreviewBuildStatusCanvas(width, height, dpi, line1, line2, animated) {
+PreviewBuildStatusCanvas(width, height, dpi, frame) {
     global PreviewCanvasDc, PreviewCanvasBitmap, PreviewCanvasOldBitmap
-    global PreviewCanvasWidth, PreviewCanvasHeight, PreviewSession
+    global PreviewCanvasWidth, PreviewCanvasHeight
     global PreviewBackgroundColor
-    PreviewReleaseCanvas()
+    line1 := frame.Line1, line2 := frame.Line2
     screenDc := DllCall("user32\GetDC", "ptr", 0, "ptr")
-    PreviewCanvasDc := DllCall("gdi32\CreateCompatibleDC",
+    dc := DllCall("gdi32\CreateCompatibleDC",
         "ptr", screenDc, "ptr")
-    PreviewCanvasBitmap := DllCall("gdi32\CreateCompatibleBitmap",
+    bitmap := DllCall("gdi32\CreateCompatibleBitmap",
         "ptr", screenDc, "int", width, "int", height, "ptr")
     DllCall("user32\ReleaseDC", "ptr", 0, "ptr", screenDc)
-    if !PreviewCanvasDc || !PreviewCanvasBitmap
+    if !dc || !bitmap {
+        PreviewReleaseCanvasObjects(dc, bitmap, 0)
         return false
-    PreviewCanvasOldBitmap := DllCall("gdi32\SelectObject",
-        "ptr", PreviewCanvasDc, "ptr", PreviewCanvasBitmap, "ptr")
-    PreviewCanvasWidth := width
-    PreviewCanvasHeight := height
+    }
+    oldBitmap := DllCall("gdi32\SelectObject",
+        "ptr", dc, "ptr", bitmap, "ptr")
     rect := Buffer(16, 0)
     NumPut("int", width, rect, 8)
     NumPut("int", height, rect, 12)
-    cardBackground := PreviewSession.StatusKind = "fallback"
+    cardBackground := frame.StatusKind = "fallback"
         ? PreviewBackgroundColor : 0x00F8F8F8
     background := DllCall("gdi32\CreateSolidBrush",
         "uint", cardBackground, "ptr")
-    DllCall("user32\FillRect", "ptr", PreviewCanvasDc,
+    DllCall("user32\FillRect", "ptr", dc,
         "ptr", rect.Ptr, "ptr", background)
     DllCall("gdi32\DeleteObject", "ptr", background)
-    DllCall("gdi32\SetBkMode", "ptr", PreviewCanvasDc, "int", 1)
-    DllCall("gdi32\SetTextColor", "ptr", PreviewCanvasDc,
-        "uint", PreviewSession.StatusKind = "fallback" ? 0x00D5D5D5 : 0x003A342F)
-    if PreviewSession.StatusKind = "fallback"
-        PreviewDrawFallbackIcon(PreviewCanvasDc, width, dpi)
+    DllCall("gdi32\SetBkMode", "ptr", dc, "int", 1)
+    DllCall("gdi32\SetTextColor", "ptr", dc,
+        "uint", frame.StatusKind = "fallback" ? 0x00D5D5D5 : 0x003A342F)
+    lineHeight := Max(1, Min(Round(24 * dpi / 96), Floor((height - 2 * PreviewCanvasPadding(width, height, dpi)) / 2)))
     titleSize := DllCall("kernel32\MulDiv",
-        "int", PreviewSession.StatusKind = "fallback" ? 14 : 15,
+        "int", frame.StatusKind = "fallback" ? 14 : 15,
         "int", dpi, "int", 96, "int")
     bodySize := DllCall("kernel32\MulDiv",
-        "int", PreviewSession.StatusKind = "fallback" ? 14 : 12,
+        "int", frame.StatusKind = "fallback" ? 14 : 12,
         "int", dpi, "int", 96, "int")
+    titleSize := Max(1, Min(titleSize, lineHeight - 2))
+    bodySize := Max(1, Min(bodySize, lineHeight - 2))
     titleFont := DllCall("gdi32\CreateFontW",
         "int", -titleSize, "int", 0, "int", 0, "int", 0,
         "int", 600, "uint", 0, "uint", 0, "uint", 0,
@@ -1473,176 +1599,197 @@ PreviewBuildStatusCanvas(width, height, dpi, line1, line2, animated) {
         "uint", 1, "uint", 0, "uint", 0, "uint", 5,
         "uint", 0, "wstr", "Microsoft YaHei UI", "ptr")
     oldFont := DllCall("gdi32\SelectObject",
-        "ptr", PreviewCanvasDc, "ptr", titleFont, "ptr")
-    if animated {
+        "ptr", dc, "ptr", titleFont, "ptr")
+    if frame.Animated {
         suffixes := ["", " ·", " ··", " ···"]
-        line1 .= suffixes[PreviewSession.StatusFrame + 1]
+        line1 .= suffixes[frame.StatusFrame + 1]
     }
-    centerY := Floor(height / 2)
-    titleRect := Buffer(16, 0)
-    NumPut("int", 20, titleRect, 0)
-    titleTop := PreviewSession.StatusKind = "fallback"
-        ? DllCall("kernel32\MulDiv", "int", 293, "int", dpi, "int", 96)
-        : centerY - 38
-    titleBottom := PreviewSession.StatusKind = "fallback"
-        ? DllCall("kernel32\MulDiv", "int", 330, "int", dpi, "int", 96)
-        : centerY - 8
-    NumPut("int", titleTop, titleRect, 4)
-    NumPut("int", width - 20, titleRect, 8)
-    NumPut("int", titleBottom, titleRect, 12)
-    DllCall("user32\DrawTextW", "ptr", PreviewCanvasDc,
-        "wstr", line1, "int", -1, "ptr", titleRect.Ptr,
-        "uint", PreviewSession.StatusKind = "fallback"
-            ? (0x00000001 | 0x00000010 | 0x00000800)
-            : (0x00000001 | 0x00000004 | 0x00000800))
+    padding := PreviewCanvasPadding(width, height, dpi)
+    textHeight := lineHeight * (line2 = "" ? 1 : 2)
+    iconSize := frame.Icon ? Max(0, Min(Round(112 * dpi / 96),
+        width - 2 * padding, height - 3 * padding - textHeight)) : 0
+    top := Max(padding, Floor((height - textHeight - iconSize
+        - (iconSize ? padding : 0)) / 2))
+    if iconSize {
+        DllCall("user32\DrawIconEx", "ptr", dc,
+            "int", Floor((width - iconSize) / 2), "int", top,
+            "ptr", frame.Icon, "int", iconSize, "int", iconSize,
+            "uint", 0, "ptr", 0, "uint", 3)
+        top += iconSize + padding
+    }
+    PreviewDrawCompactLine(dc, line1, padding, top,
+        width - padding, top + lineHeight)
     if line2 != "" {
-        DllCall("gdi32\SelectObject",
-            "ptr", PreviewCanvasDc, "ptr", bodyFont, "ptr")
-        DllCall("gdi32\SetTextColor",
-            "ptr", PreviewCanvasDc,
-            "uint", PreviewSession.StatusKind = "fallback" ? 0x00B3A79E : 0x00706055)
-        bodyRect := Buffer(16, 0)
-        NumPut("int", 20, bodyRect, 0)
-        bodyTop := PreviewSession.StatusKind = "fallback"
-            ? DllCall("kernel32\MulDiv", "int", 270, "int", dpi, "int", 96)
-            : centerY + 2
-        bodyBottom := PreviewSession.StatusKind = "fallback"
-            ? DllCall("kernel32\MulDiv", "int", 290, "int", dpi, "int", 96)
-            : centerY + 42
-        NumPut("int", bodyTop, bodyRect, 4)
-        NumPut("int", width - 20, bodyRect, 8)
-        NumPut("int", bodyBottom, bodyRect, 12)
-        DllCall("user32\DrawTextW", "ptr", PreviewCanvasDc,
-            "wstr", line2, "int", -1, "ptr", bodyRect.Ptr,
-            "uint", 0x00000001 | 0x00000004 | 0x00000800)
+        DllCall("gdi32\SelectObject", "ptr", dc, "ptr", bodyFont, "ptr")
+        DllCall("gdi32\SetTextColor", "ptr", dc,
+            "uint", frame.StatusKind = "fallback" ? 0x00B3A79E : 0x00706055)
+        PreviewDrawCompactLine(dc, line2, padding, top + lineHeight,
+            width - padding, top + textHeight)
     }
-    DllCall("gdi32\SelectObject",
-        "ptr", PreviewCanvasDc, "ptr", oldFont)
+    DllCall("gdi32\SelectObject", "ptr", dc, "ptr", oldFont, "ptr")
     DllCall("gdi32\DeleteObject", "ptr", titleFont)
     DllCall("gdi32\DeleteObject", "ptr", bodyFont)
     border := DllCall("gdi32\CreateSolidBrush",
         "uint", 0x00D7D3CD, "ptr")
-    DllCall("user32\FrameRect", "ptr", PreviewCanvasDc,
+    DllCall("user32\FrameRect", "ptr", dc,
         "ptr", rect.Ptr, "ptr", border)
     DllCall("gdi32\DeleteObject", "ptr", border)
+    previousDc := PreviewCanvasDc
+    previousBitmap := PreviewCanvasBitmap
+    previousOldBitmap := PreviewCanvasOldBitmap
+    PreviewCanvasDc := dc
+    PreviewCanvasBitmap := bitmap
+    PreviewCanvasOldBitmap := oldBitmap
+    PreviewCanvasWidth := width
+    PreviewCanvasHeight := height
+    PreviewReleaseCanvasObjects(previousDc, previousBitmap, previousOldBitmap)
     return true
 }
 
-PreviewDrawFallbackIcon(targetDc, width, dpi) {
-    global PreviewSession
-    size := Min(196, Max(96, Floor(width * 0.55)))
-    ; Keep fallback previews on the same high-resolution Shell icon path as
-    ; ListView tiles. The previous SHGFI_ICON call usually returned a 32 px
-    ; HICON which DrawIconEx then magnified to 96-196 px.
-    icon := LoadHighResolutionShellLookupIcon(
-        PreviewSession.Path, 0, false, true, size)
-    if !icon
-        return
-    iconY := DllCall("kernel32\MulDiv", "int", 82, "int", dpi, "int", 96)
-    DllCall("user32\DrawIconEx", "ptr", targetDc,
-        "int", Floor((width - size) / 2), "int", iconY,
-        "ptr", icon, "int", size, "int", size, "uint", 0,
-        "ptr", 0, "uint", 3)
-    DllCall("user32\DestroyIcon", "ptr", icon)
+PreviewDrawCompactLine(dc, text, left, top, right, bottom) {
+    rect := Buffer(16, 0)
+    NumPut("int", left, "int", top, "int", right, "int", bottom, rect)
+    DllCall("user32\DrawTextW", "ptr", dc, "wstr", text, "int", -1,
+        "ptr", rect.Ptr, "uint", 0x1 | 0x4 | 0x20 | 0x8000 | 0x800)
 }
 
 PreviewPresentPixels(sourceWidth, sourceHeight, sourceStride,
     sourceKind := 0, sourcePixels := 0) {
-    global Panel, PreviewSide, PreviewSession, PreviewWidthDip
-    global PreviewMapView, PREVIEW_PIXEL_OFFSET, PreviewWindow
-    global PreviewStatusRect, PreviewShowFileInfo
-    panelRect := Buffer(16, 0)
-    if !DllCall("user32\GetWindowRect", "ptr", Panel.Hwnd, "ptr", panelRect.Ptr)
+    global PreviewSession, PreviewShowFileInfo
+    if !IsObject(sourcePixels)
         return false
-    panelLeft := NumGet(panelRect, 0, "int")
-    panelTop := NumGet(panelRect, 4, "int")
-    panelRight := NumGet(panelRect, 8, "int")
-    panelBottom := NumGet(panelRect, 12, "int")
-    monitor := DllCall("user32\MonitorFromWindow", "ptr", Panel.Hwnd,
-        "uint", 2, "ptr")
-    info := Buffer(40, 0)
-    NumPut("uint", 40, info, 0)
-    if !DllCall("user32\GetMonitorInfoW", "ptr", monitor, "ptr", info.Ptr)
-        return false
-    workLeft := NumGet(info, 20, "int")
-    workTop := NumGet(info, 24, "int")
-    workRight := NumGet(info, 28, "int")
-    workBottom := NumGet(info, 32, "int")
-    dpi := DllCall("user32\GetDpiForWindow", "ptr", Panel.Hwnd, "uint")
-    if !dpi
-        dpi := 96
-    gap := DllCall("kernel32\MulDiv", "int", 4, "int", dpi, "int", 96, "int")
-    minWidth := DllCall("kernel32\MulDiv",
-        "int", 180, "int", dpi, "int", 96, "int")
-    targetWidth := DllCall("kernel32\MulDiv",
-        "int", PreviewWidthDip, "int", dpi, "int", 96, "int")
-    rightAvailable := workRight - panelRight - gap
-    leftAvailable := panelLeft - workLeft - gap
-    side := PreviewSession.Side
-    if side = "" {
-        if PreviewSide = "Right"
-            side := "Right"
-        else if PreviewSide = "Left"
-            side := "Left"
-        ; Keep Auto's left-first preference consistent for image/document output.
-        else if leftAvailable >= minWidth
-            side := "Left"
-        else if rightAvailable >= minWidth
-            side := "Right"
-        else
-            return false
-        PreviewSession.Side := side
+    name := "", details := ""
+    if PreviewShowFileInfo {
+        SplitPath(PreviewSession.Path, &name)
+        details := PreviewFormatFileDetails(PreviewSession.Path)
     }
-    available := side = "Right" ? rightAvailable : leftAvailable
-    windowWidth := Min(targetWidth, available)
-    if windowWidth < minWidth
-        return false
-    panelHeight := panelBottom - panelTop
-    padding := Max(6, DllCall("kernel32\MulDiv",
-        "int", 8, "int", dpi, "int", 96, "int"))
-    contentMaxWidth := Max(1, windowWidth - padding * 2)
-    ; The text block is 112 DIP high, but its first 36 DIP are intentionally
-    ; available to the image. This enlarges the preview without moving text.
-    infoHeight := PreviewShowFileInfo
-        ? DllCall("kernel32\MulDiv", "int", 76, "int", dpi, "int", 96)
-        : 0
-    contentMaxHeight := Max(1, panelHeight - padding * 2 - infoHeight)
-    ; Shell is the last-resort source. Its cached thumbnail can be much
-    ; smaller than the useful preview area, so enlarge that fallback to fit.
-    scaleLimit := sourceKind = 2 || sourceKind >= 4 ? 1000.0 : 1.0
-    scale := Min(scaleLimit, contentMaxWidth / sourceWidth,
-        contentMaxHeight / sourceHeight)
-    drawWidth := Max(1, Floor(sourceWidth * scale))
-    drawHeight := Max(1, Floor(sourceHeight * scale))
-    windowHeight := sourceKind >= 4
-        ? panelHeight : Min(panelHeight, drawHeight + padding * 2 + infoHeight)
-    x := side = "Right" ? panelRight + gap
-        : panelLeft - gap - windowWidth
-    y := Max(workTop, Min(panelTop, workBottom - windowHeight))
-    if !PreviewBuildCanvas(windowWidth, windowHeight, padding,
-        drawWidth, drawHeight, sourceWidth, sourceHeight, sourceStride,
-        sourcePixels, x, y, dpi)
-        return false
-    PreviewStatusRect := {X: x, Y: y, Width: windowWidth,
-        Height: windowHeight, Dpi: dpi}
-    PreviewEnsureWindow()
-    zorder := PreviewIsTopmostMode() ? -1 : -2 ; HWND_TOPMOST / NOTOPMOST
-    DllCall("user32\SetWindowPos", "ptr", PreviewWindow.Hwnd,
-        "ptr", zorder, "int", x, "int", y, "int", windowWidth,
-        "int", windowHeight, "uint", 0x0010 | 0x0040) ; NOACTIVATE|SHOWWINDOW
-    DllCall("user32\InvalidateRect", "ptr", PreviewWindow.Hwnd,
-        "ptr", 0, "int", 0)
-    DllCall("user32\UpdateWindow", "ptr", PreviewWindow.Hwnd)
-    return true
+    frame := {Kind: "pixels", Width: sourceWidth, Height: sourceHeight,
+        Stride: sourceStride, SourceKind: sourceKind, Pixels: sourcePixels,
+        Name: name, Details: details, Icon: 0}
+    return PreviewShowFrame(frame)
+}
+
+PreviewReleaseFrame(frame) {
+    if IsObject(frame) && frame.Icon
+        DllCall("user32\DestroyIcon", "ptr", frame.Icon)
+}
+
+PreviewShowFrame(frame) {
+    global PreviewFrame
+    priorCritical := A_IsCritical
+    Critical("On")
+    try {
+        old := PreviewFrame
+        PreviewFrame := frame
+        PreviewReleaseFrame(old)
+        if !PreviewUpdatePlacement(true)
+            return false
+        SetTimer(PreviewUpdatePlacement, 33)
+        return true
+    } finally Critical(priorCritical)
+}
+
+; Only a displayed frame owns this timer and its bounded pixel snapshot.
+; Position-only movement reuses the existing bitmap. Size changes render from
+; the already validated response; no helper requests/cache work on mouse move.
+PreviewUpdatePlacement(force := false) {
+    global Panel, PanelVisible, PreviewFrame, PreviewStatusRect
+    global PreviewWindow, PreviewBackgroundOpacity
+    priorCritical := A_IsCritical
+    Critical("On")
+    try {
+        if !IsObject(PreviewFrame) {
+            SetTimer(PreviewUpdatePlacement, 0)
+            return false
+        }
+        if !PanelVisible || !IsObject(Panel)
+            || !DllCall("user32\IsWindowVisible", "ptr", Panel.Hwnd) {
+            PreviewHideWindowOnly()
+            return false
+        }
+        r := PreviewCurrentPlacement()
+        if !IsObject(r) {
+            PreviewHideWindowOnly()
+            return false
+        }
+        previous := PreviewStatusRect
+        sameSize := IsObject(previous) && r.Width = previous.Width
+            && r.Height = previous.Height && r.Dpi = previous.Dpi
+        samePosition := IsObject(previous) && r.X = previous.X && r.Y = previous.Y
+        if !force && sameSize && samePosition {
+            PreviewStatusRect := r
+            return true
+        }
+        frame := PreviewFrame
+        redraw := force || !sameSize
+            || (frame.Kind = "pixels" && PreviewBackgroundOpacity < 255)
+        if redraw {
+            if frame.Kind = "status"
+                ok := PreviewBuildStatusCanvas(r.Width, r.Height, r.Dpi, frame)
+            else {
+                padding := PreviewCanvasPadding(r.Width, r.Height, r.Dpi)
+                infoHeight := PreviewFileInfoHeight(r.Height, r.Dpi)
+                scaleLimit := frame.SourceKind = 2 || frame.SourceKind >= 4
+                    ? 1000.0 : 1.0
+                fit := PreviewFitPixels(frame.Width, frame.Height,
+                    Max(1, r.Width - padding * 2),
+                    Max(1, r.Height - padding * 2 - infoHeight), scaleLimit)
+                ok := PreviewBuildCanvas(r.Width, r.Height, padding,
+                    fit.Width, fit.Height, frame.Width, frame.Height,
+                    frame.Stride, frame.Pixels, r.X, r.Y, r.Dpi,
+                    frame.Name, frame.Details)
+            }
+            if !ok {
+                PreviewHideWindowOnly()
+                return false
+            }
+        }
+        if !PreviewEnsureWindow() {
+            PreviewHideWindowOnly()
+            return false
+        }
+        zorder := PreviewIsTopmostMode() ? -1 : -2
+        flags := 0x0010 | 0x0040 ; NOACTIVATE | SHOWWINDOW
+        if IsObject(previous)
+            flags |= 0x0004 ; NOZORDER
+        if !DllCall("user32\SetWindowPos", "ptr", PreviewWindow.Hwnd,
+            "ptr", zorder, "int", r.X, "int", r.Y,
+            "int", r.Width, "int", r.Height, "uint", flags) {
+            PreviewHideWindowOnly()
+            return false
+        }
+        PreviewStatusRect := r
+        if redraw {
+            DllCall("user32\InvalidateRect", "ptr", PreviewWindow.Hwnd,
+                "ptr", 0, "int", 0)
+            DllCall("user32\UpdateWindow", "ptr", PreviewWindow.Hwnd)
+        }
+        return true
+    } finally Critical(priorCritical)
+}
+
+PreviewCanvasPadding(width, height, dpi) {
+    return Max(1, Min(Round(6 * dpi / 96), Floor(Min(width, height) / 8)))
+}
+
+PreviewFileInfoHeight(height, dpi) {
+    global PreviewShowFileInfo
+    return PreviewShowFileInfo ? Min(Round(44 * dpi / 96), Floor(height / 2)) : 0
+}
+
+PreviewFitPixels(sourceWidth, sourceHeight, maxWidth, maxHeight, scaleLimit := 1.0) {
+    scale := Min(scaleLimit, maxWidth / sourceWidth, maxHeight / sourceHeight)
+    return {Width: Max(1, Floor(sourceWidth * scale)),
+        Height: Max(1, Floor(sourceHeight * scale))}
 }
 
 PreviewBuildCanvas(windowWidth, windowHeight, padding, drawWidth, drawHeight,
     sourceWidth, sourceHeight, sourceStride, sourcePixels, screenX, screenY,
-    dpi := 96) {
+    dpi := 96, name := "", details := "") {
     global PreviewCanvasDc, PreviewCanvasBitmap, PreviewCanvasOldBitmap
     global PreviewCanvasWidth, PreviewCanvasHeight
     global PreviewBackgroundColor, PreviewBackgroundOpacity
-    global PreviewShowFileInfo, PreviewSession
+    global PreviewShowFileInfo, PreviewWindow
     if !IsObject(sourcePixels)
         return false
     canvasDc := 0
@@ -1691,12 +1838,17 @@ PreviewBuildCanvas(windowWidth, windowHeight, padding, drawWidth, drawHeight,
         oldSource := DllCall("gdi32\SelectObject",
             "ptr", sourceDc, "ptr", sourceBitmap, "ptr")
         destinationStride := sourceWidth * 4
-        Loop sourceHeight {
-            rowOffset := A_Index - 1
-            DllCall("ntdll\RtlMoveMemory",
-                "ptr", sourceBits + rowOffset * destinationStride,
-                "ptr", sourcePixels.Ptr + rowOffset * sourceStride,
-                "uptr", destinationStride)
+        if sourceStride = destinationStride
+            DllCall("ntdll\RtlMoveMemory", "ptr", sourceBits,
+                "ptr", sourcePixels.Ptr, "uptr", destinationStride * sourceHeight)
+        else {
+            Loop sourceHeight {
+                rowOffset := A_Index - 1
+                DllCall("ntdll\RtlMoveMemory",
+                    "ptr", sourceBits + rowOffset * destinationStride,
+                    "ptr", sourcePixels.Ptr + rowOffset * sourceStride,
+                    "uptr", destinationStride)
+            }
         }
 
         ; Build one reusable 2x2 checker tile before hiding the old frame.
@@ -1738,14 +1890,12 @@ PreviewBuildCanvas(windowWidth, windowHeight, padding, drawWidth, drawHeight,
         ; Opaque mode never samples the desktop and therefore never hides the
         ; old preview during a switch. Translucent compatibility mode must
         ; briefly hide it to avoid recursively capturing the preview itself.
-        if PreviewBackgroundOpacity < 255
-            PreviewHideWindowOnly()
+        if PreviewBackgroundOpacity < 255 && IsObject(PreviewWindow)
+            DllCall("user32\ShowWindow", "ptr", PreviewWindow.Hwnd, "int", 0)
         PreviewPaintConfiguredBackground(canvasDc,
             windowWidth, windowHeight, screenX, screenY,
             PreviewBackgroundColor, PreviewBackgroundOpacity)
-        infoHeight := PreviewShowFileInfo
-            ? DllCall("kernel32\MulDiv", "int", 76, "int", dpi, "int", 96)
-            : 0
+        infoHeight := PreviewFileInfoHeight(windowHeight, dpi)
         imageAreaHeight := Max(1, windowHeight - padding * 2 - infoHeight)
         imageX := Floor((windowWidth - drawWidth) / 2)
         imageY := padding + Max(0, Floor((imageAreaHeight - drawHeight) / 2))
@@ -1766,7 +1916,7 @@ PreviewBuildCanvas(windowWidth, windowHeight, padding, drawWidth, drawHeight,
             "uint", NumGet(blend, 0, "uint"))
         if PreviewShowFileInfo
             PreviewDrawFileInfo(canvasDc, windowWidth, windowHeight,
-                padding, dpi)
+                padding, dpi, name, details)
         rect := Buffer(16, 0)
         NumPut("int", windowWidth, rect, 8)
         NumPut("int", windowHeight, rect, 12)
@@ -1824,51 +1974,25 @@ PreviewBuildCanvas(windowWidth, windowHeight, padding, drawWidth, drawHeight,
     }
 }
 
-PreviewDrawFileInfo(targetDc, width, height, padding, dpi := 96) {
-    global PreviewSession
-    path := PreviewSession.Path
-    SplitPath(path, &name)
-    details := PreviewFormatFileDetails(path)
-    infoHeight := DllCall("kernel32\MulDiv",
-        "int", 112, "int", dpi, "int", 96)
-    barTop := Max(0, height - infoHeight)
-    nameFontHeight := DllCall("kernel32\MulDiv",
-        "int", 15, "int", dpi, "int", 96)
-    detailsFontHeight := DllCall("kernel32\MulDiv",
-        "int", 14, "int", dpi, "int", 96)
-    nameFont := DllCall("gdi32\CreateFontW", "int", -nameFontHeight,
+PreviewDrawFileInfo(targetDc, width, height, padding, dpi, name, details) {
+    infoHeight := PreviewFileInfoHeight(height, dpi)
+    lineHeight := Max(1, Floor(infoHeight / 2))
+    barTop := height - padding - infoHeight
+    fontHeight := Max(1, Min(Round(13 * dpi / 96), lineHeight - 2))
+    font := DllCall("gdi32\CreateFontW", "int", -fontHeight,
         "int", 0, "int", 0, "int", 0, "int", 400, "uint", 0,
         "uint", 0, "uint", 0, "uint", 1, "uint", 0, "uint", 0,
         "uint", 0, "uint", 0, "wstr", "Microsoft YaHei UI", "ptr")
-    detailsFont := DllCall("gdi32\CreateFontW", "int", -detailsFontHeight,
-        "int", 0, "int", 0, "int", 0, "int", 400, "uint", 0,
-        "uint", 0, "uint", 0, "uint", 1, "uint", 0, "uint", 0,
-        "uint", 0, "uint", 0, "wstr", "Microsoft YaHei UI", "ptr")
-    old := DllCall("gdi32\SelectObject", "ptr", targetDc,
-        "ptr", nameFont, "ptr")
-    DllCall("gdi32\SetTextColor", "ptr", targetDc, "uint", 0x00D5D5D5)
+    old := DllCall("gdi32\SelectObject", "ptr", targetDc, "ptr", font, "ptr")
     DllCall("gdi32\SetBkMode", "ptr", targetDc, "int", 1)
-    rect := Buffer(16, 0)
-    NumPut("int", padding, rect, 0)
-    topInset := DllCall("kernel32\MulDiv", "int", 60, "int", dpi, "int", 96)
-    nameBottom := DllCall("kernel32\MulDiv", "int", 112, "int", dpi, "int", 96)
-    detailsTop := DllCall("kernel32\MulDiv", "int", 36, "int", dpi, "int", 96)
-    detailsBottom := DllCall("kernel32\MulDiv", "int", 58, "int", dpi, "int", 96)
-    NumPut("int", barTop + topInset, rect, 4)
-    NumPut("int", width - padding, rect, 8)
-    NumPut("int", barTop + nameBottom, rect, 12)
-    DllCall("user32\DrawTextW", "ptr", targetDc, "wstr", name,
-        "int", -1, "ptr", rect.Ptr, "uint", 0x00000001 | 0x00000010 | 0x00000800)
-    DllCall("gdi32\SelectObject", "ptr", targetDc,
-        "ptr", detailsFont, "ptr")
     DllCall("gdi32\SetTextColor", "ptr", targetDc, "uint", 0x00B3A79E)
-    NumPut("int", barTop + detailsTop, rect, 4)
-    NumPut("int", barTop + detailsBottom, rect, 12)
-    DllCall("user32\DrawTextW", "ptr", targetDc, "wstr", details,
-        "int", -1, "ptr", rect.Ptr, "uint", 0x00000001 | 0x00000010 | 0x00000800)
+    PreviewDrawCompactLine(targetDc, details, padding, barTop,
+        width - padding, barTop + lineHeight)
+    DllCall("gdi32\SetTextColor", "ptr", targetDc, "uint", 0x00D5D5D5)
+    PreviewDrawCompactLine(targetDc, name, padding, barTop + lineHeight,
+        width - padding, height - padding)
     DllCall("gdi32\SelectObject", "ptr", targetDc, "ptr", old, "ptr")
-    DllCall("gdi32\DeleteObject", "ptr", nameFont)
-    DllCall("gdi32\DeleteObject", "ptr", detailsFont)
+    DllCall("gdi32\DeleteObject", "ptr", font)
 }
 
 PreviewPaintConfiguredBackground(targetDc, width, height,
@@ -1930,15 +2054,22 @@ PreviewPaintConfiguredBackground(targetDc, width, height,
 PreviewEnsureWindow() {
     global PreviewWindow, Panel
     if IsObject(PreviewWindow)
-        return
-    ; WS_EX_TOOLWINDOW is supplied by +ToolWindow. 0x08000000 is
-    ; WS_EX_NOACTIVATE, so the preview cannot take keyboard focus.
+        return true
+    ; Layered WS_EX_TRANSPARENT passes input through to panel controls.
+    ; NOACTIVATE preserves ListView focus and keyboard navigation.
     PreviewWindow := Gui("-Caption +ToolWindow +Owner" Panel.Hwnd
-        . " +E0x08000000", "PopDrop Preview")
+        . " +E0x08080020", "PopDrop Preview")
+    if !DllCall("user32\SetLayeredWindowAttributes", "ptr", PreviewWindow.Hwnd,
+        "uint", 0, "uchar", 255, "uint", 2) {
+        PreviewWindow.Destroy()
+        PreviewWindow := 0
+        return false
+    }
     PreviewWindow.MarginX := 0
     PreviewWindow.MarginY := 0
     OnMessage(0x000F, PreviewWindowPaint) ; WM_PAINT
     PreviewApplyWindowMode()
+    return true
 }
 
 PreviewWindowPaint(wParam, lParam, msg, hwnd) {
@@ -1974,21 +2105,31 @@ PreviewApplyWindowMode() {
 }
 
 PreviewHideWindowOnly() {
-    global PreviewWindow
-    if IsObject(PreviewWindow)
-        DllCall("user32\ShowWindow", "ptr", PreviewWindow.Hwnd, "int", 0)
+    global PreviewWindow, PreviewFrame, PreviewStatusRect
+    priorCritical := A_IsCritical
+    Critical("On")
+    try {
+        SetTimer(PreviewUpdatePlacement, 0)
+        if IsObject(PreviewWindow)
+            DllCall("user32\ShowWindow", "ptr", PreviewWindow.Hwnd, "int", 0)
+        old := PreviewFrame
+        PreviewFrame := 0
+        PreviewStatusRect := 0
+        PreviewReleaseFrame(old)
+        PreviewReleaseCanvas()
+    } finally Critical(priorCritical)
 }
 
 PreviewReleaseCanvas() {
     global PreviewCanvasDc, PreviewCanvasBitmap, PreviewCanvasOldBitmap
     global PreviewCanvasWidth, PreviewCanvasHeight
-    PreviewReleaseCanvasObjects(PreviewCanvasDc,
-        PreviewCanvasBitmap, PreviewCanvasOldBitmap)
+    dc := PreviewCanvasDc, bitmap := PreviewCanvasBitmap, old := PreviewCanvasOldBitmap
     PreviewCanvasDc := 0
     PreviewCanvasBitmap := 0
     PreviewCanvasOldBitmap := 0
     PreviewCanvasWidth := 0
     PreviewCanvasHeight := 0
+    PreviewReleaseCanvasObjects(dc, bitmap, old)
 }
 
 PreviewReleaseCanvasObjects(canvasDc, canvasBitmap, oldBitmap) {
@@ -2216,6 +2357,10 @@ CleanupPreview() {
 
 RunPreviewSelfTests() {
     global PreviewGeneration, PreviewListInstance, PreviewPanelSession
+    RunPreviewPlacementSelfTests()
+    RunPreviewSidePlacementSelfTests()
+    RunPreviewSideWindowSelfTests()
+    RunPreviewSizeConfigSelfTests()
     AssertSelfTest(PreviewCandidateDelay(false, "mouse") = 350,
         "预览首次悬浮默认 350ms")
     AssertSelfTest(PreviewCandidateDelay(true, "mouse") = 120,
@@ -2261,4 +2406,219 @@ RunPreviewSelfTests() {
         "短于可见像素宽度的来源行被拒绝")
     AssertSelfTest(!PreviewPixelLayoutIsValid(65535, 65535, 262140),
         "超过共享映射容量的预览布局被拒绝")
+}
+
+; Public layout seam: client pixels in, non-overlapping preview rectangle out.
+RunPreviewPlacementSelfTests() {
+    for sample in [
+        {X: 80, Y: 80, Right: true, Bottom: true},
+        {X: 720, Y: 80, Right: false, Bottom: true},
+        {X: 80, Y: 520, Right: true, Bottom: false},
+        {X: 720, Y: 520, Right: false, Bottom: false}] {
+        r := PreviewCalculatePlacement(800, 600, sample.X, sample.Y, 96, 50)
+        AssertSelfTest(IsObject(r) && r.Width = 400 && r.Height = 300
+            && (r.X > 100) = sample.Right && (r.Y > 100) = sample.Bottom,
+            "50% 预览在四角使用对侧空间")
+    }
+    previous := 0
+    for dpi in [96, 144, 192] {
+        for percent in [20, 50, 100] {
+            Loop 21 {
+                x := (A_Index - 1) * 20
+                Loop 21 {
+                    y := (A_Index - 1) * 15
+                    r := PreviewCalculatePlacement(400, 300, x, y, dpi, percent, previous)
+                    gap := Round(48 * dpi / 96)
+                    AssertSelfTest(IsObject(r) && r.X >= 0 && r.Y >= 0
+                        && r.X + r.Width <= 400 && r.Y + r.Height <= 300
+                        && r.Width <= Floor(400 * percent / 100)
+                        && r.Height <= Floor(300 * percent / 100)
+                        && (r.X + r.Width <= x - gap || r.X >= x + gap
+                            || r.Y + r.Height <= y - gap || r.Y >= y + gap),
+                        "预览边界、百分比上限及光标避让")
+                    previous := r
+                }
+            }
+        }
+    }
+    a := PreviewCalculatePlacement(800, 600, 399, 299, 96, 50)
+    b := PreviewCalculatePlacement(800, 600, 401, 301, 96, 50, a)
+    AssertSelfTest(a.X = b.X && a.Y = b.Y
+        && a.Width = b.Width && a.Height = b.Height,
+        "光标在中央微移不触发布局跳动")
+    AssertSelfTest(!IsObject(PreviewCalculatePlacement(30, 30, 15, 15, 96, 50)),
+        "无法避让时不显示预览")
+    wide := PreviewFitPixels(1200, 600, 300, 300)
+    tall := PreviewFitPixels(600, 1200, 300, 300)
+    small := PreviewFitPixels(40, 20, 300, 300)
+    AssertSelfTest(wide.Width = 300 && wide.Height = 150
+        && tall.Width = 150 && tall.Height = 300
+        && small.Width = 40 && small.Height = 20,
+        "横图、竖图保持比例，小图不强制放大")
+
+}
+
+RunPreviewSizeConfigSelfTests() {
+    global ConfigPath, CONFIG_VERSION
+    savedPath := ConfigPath
+    path := A_Temp "\PopDrop-preview-size-self-test-"
+        . DllCall("kernel32\GetCurrentProcessId", "uint") "-" A_TickCount ".ini"
+    try {
+        ; A valid legacy PopDrop document without the new SizePercent key.
+        ; OpenPopDropConfig requires General; Save also requires ConfigVersion.
+        FileAppend("; <PopDrop:area 1>`r`n[General]`r`nConfigVersion="
+            . CONFIG_VERSION "`r`nUnknown=keep`r`n"
+            . "[Preview]`r`nSide=Right`r`nWidth=400`r`nUnrelated=keep`r`n"
+            . "; <PopDrop:area 2>`r`n; <PopDrop:area 3>`r`n"
+            . "; <PopDrop:area 4>`r`n; <PopDrop:area 5>`r`n"
+            . "; <PopDrop:area 6>`r`n", path, "UTF-16")
+        ConfigPath := path
+        AssertSelfTest(IniRead(path, "Preview", "SizePercent", "missing") = "missing",
+            "旧配置测试样本确实缺少百分比设置")
+        AssertSelfTest(PreviewReadInteger("SizePercent", 50, 20, 100) = 50,
+            "旧配置缺少百分比时默认50%")
+        doc := OpenPopDropConfig(path)
+        EnsurePreviewConfigDefaults(doc)
+        doc.Save()
+        AssertSelfTest(PreviewReadMode() = "Right", "旧配置明确的右侧偏好继续生效")
+        AssertSelfTest(IniRead(path, "Preview", "SizePercent") = "50",
+            "旧配置补齐百分比默认值")
+        draft := LoadSettingsIntoDraft()
+        draft.General.PreviewMode := PreviewReadMode()
+        baseline := SettingsGeneralEntries(draft)
+        draft.General.PreviewSizePercent := 75
+        delta := SettingsChangedEntries(baseline, SettingsGeneralEntries(draft))
+        AssertSelfTest(delta.Count = 1 && delta.Has("PreviewSizePercent"),
+            "预览区大小单独保存，不触及其他标量")
+        WriteSettingsGeneralChanges(delta, path)
+        AssertSelfTest(PreviewReadInteger("SizePercent", 50, 20, 100) = 75
+            && IniRead(path, "General", "ConfigVersion") = CONFIG_VERSION
+            && IniRead(path, "General", "Unknown") = "keep"
+            && IniRead(path, "Preview", "Unrelated") = "keep"
+            && IniRead(path, "Preview", "Width") = "400"
+            && IniRead(path, "Preview", "Side") = "Right",
+            "百分比持久化，保留旧配置与未知值")
+        ; Persist mode through the same scalar settings writer.
+        baseline := SettingsGeneralEntries(draft)
+        draft.General.PreviewMode := "Left"
+        delta := SettingsChangedEntries(baseline, SettingsGeneralEntries(draft))
+        AssertSelfTest(delta.Count = 1 && delta.Has("PreviewMode"),
+            "预览模式独立保存")
+        WriteSettingsGeneralChanges(delta, path)
+        AssertSelfTest(PreviewReadMode() = "Left"
+            && IniRead(path, "Preview", "SizePercent") = "75",
+            "左侧模式持久化且保留窗口内百分比")
+        baseline := SettingsGeneralEntries(draft)
+        draft.General.PreviewMode := "Inside"
+        WriteSettingsGeneralChanges(
+            SettingsChangedEntries(baseline, SettingsGeneralEntries(draft)), path)
+        AssertSelfTest(IniRead(path, "Preview", "Side") = "Inside"
+            && PreviewReadMode() = "Inside", "窗口内模式持久化")
+        IniDelete(path, "Preview", "Side")
+        AssertSelfTest(PreviewReadMode() = "Inside", "缺少预览模式时默认窗口内")
+        IniWrite("Auto", path, "Preview", "Side")
+        AssertSelfTest(PreviewReadMode() = "Inside", "旧Auto配置默认窗口内")
+        IniWrite("invalid", path, "Preview", "Side")
+        AssertSelfTest(PreviewReadMode() = "Inside", "无效模式恢复窗口内")
+        for invalid in ["19", "101", "abc"] {
+            IniWrite(invalid, path, "Preview", "SizePercent")
+            AssertSelfTest(PreviewReadInteger("SizePercent", 50, 20, 100) = 50,
+                "无效百分比恢复默认值")
+        }
+    } finally {
+        ConfigPath := savedPath
+        try FileDelete(path)
+    }
+}
+
+RunPreviewSidePlacementSelfTests() {
+    work := {X: -1920, Y: -100, Width: 1920, Height: 1080}
+    panelRect := {X: -1400, Y: 100, Width: 800, Height: 600}
+    left := PreviewCalculateSidePlacement(panelRect, work, 96, "Left", 400)
+    right := PreviewCalculateSidePlacement(panelRect, work, 96, "Right", 400)
+    AssertSelfTest(IsObject(left) && left.X = -1804 && left.Y = 100
+        && left.Width = 400 && left.Height = 600,
+        "左侧模式按旧宽度与间隔显示在窗口外")
+    AssertSelfTest(IsObject(right) && right.X = -596 && right.Y = 100
+        && right.Width = 400 && right.Height = 600,
+        "右侧模式按旧宽度与间隔显示在窗口外")
+    panelRect.X := -1700
+    left := PreviewCalculateSidePlacement(panelRect, work, 96, "Left", 400)
+    AssertSelfTest(IsObject(left) && left.X = -1920 && left.Width = 216,
+        "左侧空间不足时收窄至工作区边界")
+    panelRect.X := -1800
+    AssertSelfTest(!IsObject(PreviewCalculateSidePlacement(panelRect, work, 96, "Left", 400)),
+        "固定侧空间不足180 DIP时隐藏，不跳到另一侧")
+    panelRect := {X: -1400, Y: 700, Width: 800, Height: 600}
+    right := PreviewCalculateSidePlacement(panelRect, work, 96, "Right", 400)
+    AssertSelfTest(right.Y = 380 && right.Y + right.Height = 980,
+        "侧边预览底部限制在工作区内")
+    panelRect := {X: -2800, Y: 200, Width: 1600, Height: 1200}
+    work := {X: -3840, Y: -200, Width: 3840, Height: 2160}
+    left := PreviewCalculateSidePlacement(panelRect, work, 192, "Left", 400)
+    AssertSelfTest(IsObject(left) && left.X = -3608 && left.Width = 800
+        && left.Height = 1200, "200% DPI下侧边间距及宽度按DIP缩放")
+    panelRect.X := -1600
+    AssertSelfTest(!IsObject(PreviewCalculateSidePlacement(panelRect, work, 192, "Right", 400)),
+        "右侧没有空间时隐藏")
+}
+
+; Exercise the real window-facing seam, not just rectangle arithmetic.
+; A layout calculation must never replace the application's Gui object.
+RunPreviewSideWindowSelfTests() {
+    global Panel, PreviewMode, PreviewWidthDip, PreviewFrame
+    savedPanel := Panel
+    savedMode := PreviewMode
+    savedWidth := PreviewWidthDip
+    savedFrame := PreviewFrame
+    testGui := Gui("+ToolWindow", "PopDrop 侧边预览窗口自测")
+    try {
+        testGui.Show("Hide x100 y100 w320 h240")
+        Panel := testGui
+        PreviewWidthDip := 400
+        PreviewFrame := 0
+        hwnd := testGui.Hwnd
+        rect := Buffer(16, 0)
+        AssertSelfTest(DllCall("user32\GetWindowRect", "ptr", hwnd, "ptr", rect.Ptr),
+            "侧边预览自测成功创建真实窗口")
+        bounds := PreviewPanelClientBounds()
+        AssertSelfTest(IsObject(bounds), "侧边预览自测窗口客户区有效")
+        dpi := bounds.Dpi
+        x := NumGet(rect, 0, "int"), y := NumGet(rect, 4, "int")
+        right := NumGet(rect, 8, "int"), bottom := NumGet(rect, 12, "int")
+        ; Provide ample synthetic work area around the real window so the
+        ; assertion is independent of monitor size, taskbar, and DPI.
+        margin := Round(500 * dpi / 96)
+        work := {X: x - margin, Y: y - margin,
+            Width: right - x + 2 * margin, Height: bottom - y + 2 * margin}
+        for mode in ["Left", "Right", "Left"] {
+            PreviewMode := mode
+            placement := PreviewCurrentSidePlacement(work, dpi)
+            AssertSelfTest(IsObject(Panel) && ObjPtr(Panel) = ObjPtr(testGui)
+                && Panel.Hwnd = hwnd, "侧边预览必须保留原始面板窗口：" mode)
+            AssertSelfTest(IsObject(placement) && placement.Width = Round(400 * dpi / 96)
+                && (mode = "Left" ? placement.X + placement.Width < x
+                    : placement.X > right), "真实窗口侧边布局有效：" mode)
+            AssertSelfTest(IsObject(PreviewPanelClientBounds()),
+                "侧边布局后仍可读取面板客户区：" mode)
+        }
+        ; Even the early return for lack of room must preserve the window.
+        noRoom := {X: x, Y: y, Width: right - x, Height: bottom - y}
+        for mode in ["Left", "Right"] {
+            PreviewMode := mode
+            AssertSelfTest(!IsObject(PreviewCurrentSidePlacement(noRoom, dpi)),
+                "所选侧没有空间时隐藏预览：" mode)
+            AssertSelfTest(IsObject(Panel) && ObjPtr(Panel) = ObjPtr(testGui)
+                && Panel.Hwnd = hwnd, "侧边空间不足时保留面板窗口：" mode)
+        }
+        PreviewMode := "Inside"
+        AssertSelfTest(IsObject(PreviewPanelClientBounds()),
+            "左右侧切回窗口内时面板窗口仍有效")
+    } finally {
+        Panel := savedPanel
+        PreviewMode := savedMode
+        PreviewWidthDip := savedWidth
+        PreviewFrame := savedFrame
+        testGui.Destroy()
+    }
 }

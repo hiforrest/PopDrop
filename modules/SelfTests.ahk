@@ -30,6 +30,12 @@ RunSelfTests(mainHotkeyOnly := false, fileOpenOnly := false) {
         RunConfigDocumentSelfTests()
         RunWorkspacePersistenceSelfTests()
         RunPreviewSelfTests()
+        AssertSelfTest(IsCompatibleTransferHelperVersion(APP_VERSION)
+            && IsCompatibleTransferHelperVersion("2.2.0")
+            && IsCompatibleTransferHelperVersion("2.1.9")
+            && !IsCompatibleTransferHelperVersion("0.9.0")
+            && !IsCompatibleTransferHelperVersion("unknown"),
+            "Transfer Helper 当前版本与旧协议兼容版本通过，未知版本拒绝")
         RunFileManagerSelfTests()
         RunFolderDropSelfTests()
         RunCrossGroupDropSelfTests()

@@ -168,3 +168,15 @@ source-management contract checks: PASS
   扫描缓存、下载文件或其他应用数据。
 - 既有文件打开、拖放、固定项、工作区、扫描、近期栏、窗口和传输实现均保留；自动化
   回归契约全部通过。Windows GUI 回归仍按上方清单待执行。
+
+## 2026-12-19 第一期 Ticket 09 验收补记（R06）
+
+本节补记 v2.2.0 下 R05 实际验收，不改变上述 0.10.0 历史记录。
+用户确认 R04 原生 Helper 构建通过；R05 `/Validate`、`--self-test-preview`、
+`--self-test` 均 exit 0。专项日志为 PASS，全量日志最终为
+`PopDrop v2.2.0 self-test: PASS`（含 Ticket 06、07、08）。
+人工确认无衬线字体、窗口内自适应、左右侧模式、三种模式切换与持久化、
+屏幕边缘收窄或隐藏均通过。R05 修复了侧边布局覆盖全局 GUI 对象的缺陷。
+详见 [Ticket 09](../.scratch/popdrop-i1/issues/09-file-preview-in-window.md)。
+
+R06 版本同步至 v2.2.1，原生 Helper 重建与版本复验尚未执行。
